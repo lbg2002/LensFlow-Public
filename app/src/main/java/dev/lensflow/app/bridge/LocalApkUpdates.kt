@@ -13,8 +13,8 @@ import java.util.UUID
 
 data class UpdateCandidate(val token:UUID,val versionName:String,val versionCode:Long,val bytes:Long,val sha256:String)
 
-/** No network feed, installation automation or custom cryptography. Only user-selected standalone
- * APKs from local system SAF providers. Exact current signer identities only (no rotation support).
+/** User-selected local SAF APKs or explicitly requested verified public release assets.
+ * No automatic installation. Exact current signer identities only (no rotation support).
  * The platform installer remains the authority on actual APK signature validity and compatibility. */
 class LocalApkUpdates(context:Context) {
     private val app=context.applicationContext
@@ -54,6 +54,32 @@ class LocalApkUpdates(context:Context) {
             }catch(t:Throwable){file.delete();throw t}
         }
     }
+    internal fun inspectDownload(asset:ReleaseAsset,cancelled:()->Boolean,progress:(Long)->Unit):UpdateCandidate {
+        io();val edition=ReleaseAssetRules.edition(dev.lensflow.app.BuildConfig.PRIVATE_CAMERA_EDITION,app.packageName)
+        require(edition!=null&&ReleaseAssetRules.validFor(asset,edition)){"拒绝非本发行版的安装包"}
+        synchronized(lock){
+            check(root.isDirectory||root.mkdirs())
+            val now=System.currentTimeMillis()
+            root.listFiles()?.filter{it.isFile && now-it.lastModified()>24L*3600000}?.forEach{it.delete()}
+            val used=root.listFiles()?.sumOf{it.length()}?:0
+            val budget=minOf(128L shl 20,(256L shl 20)-used,root.usableSpace-(16L shl 20))
+            require(asset.bytes in 1..budget){"安装包过大或更新缓存空间不足"}
+            if(cancelled())throw InterruptedIOException("已取消下载")
+            val id=UUID.randomUUID();val file=File(root,"$id.apk")
+            check(file.createNewFile())
+            try{
+                FileOutputStream(file).use{dst->ReleaseUpdates.download(asset,edition,dst,cancelled,progress);dst.fd.sync()}
+                if(cancelled())throw InterruptedIOException("已取消下载")
+                ApkContainerRules.check(file)
+                return metadata(file,id).also{
+                    require(it.sha256==asset.sha256&&it.bytes==asset.bytes){"安装包实际摘要或大小不符"}
+                    require(it.versionName==asset.tag.removePrefix("v")){"安装包版本名称与发布标签不符"}
+                    if(cancelled())throw InterruptedIOException("已取消下载")
+                }
+            }catch(t:Throwable){file.delete();throw t}
+        }
+    }
+    fun canRequestInstall():Boolean = runCatching{pm.canRequestPackageInstalls()}.getOrDefault(false)
     fun discard(candidate:UpdateCandidate){io();synchronized(lock){File(root,"${candidate.token}.apk").delete()}}
     /** Off-main. Invoke ONLY after showing the candidate and obtaining a separate user confirmation.
      * Activity.startActivity(result) on main opens a SYSTEM installer, never installs silently. */

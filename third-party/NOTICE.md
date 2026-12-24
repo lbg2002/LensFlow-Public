@@ -1,6 +1,6 @@
 # Actual public compact runtime dependency metadata
 
-Generated from the resolved public Gradle graph; no private adapter is included. BOM constraints are not counted as runtime jars. Each dependency remains under its own license. Original LensFlow source license has not been selected.
+Generated from the resolved public Gradle graph; no private adapter is included. BOM constraints are not counted as runtime jars. Each dependency remains under its own license. LensFlow original source is licensed under LicenseRef-MITNC-1.0; that license does not alter any of these separate third-party licenses.
 
 | Artifact (resolved) | License declaration |
 |---|---|

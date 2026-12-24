@@ -1,5 +1,5 @@
 plugins { id("com.android.library") }
-val privateCanon=providers.gradleProperty("lensflowCanonAdapterDir").orNull?.let(::file)
+val privateCanon=providers.gradleProperty("lensflowCanonAdapterDir").orNull?.let(::file) ?: if(providers.gradleProperty("lensflowFullEdition").orNull=="true")rootProject.file("adapters/canon") else null
 android {
     namespace = "dev.lensflow.camera"; compileSdk { version = release(37) { minorApiLevel = 0 } }
     defaultConfig { minSdk = 31 }

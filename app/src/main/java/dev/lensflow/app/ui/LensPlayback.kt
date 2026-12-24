@@ -30,12 +30,27 @@ import androidx.lifecycle.LifecycleOwner
     val view=LocalView.current
     DisposableEffect(view,dark) {
         val activity=generateSequence(view.context){ (it as? ContextWrapper)?.baseContext?.takeIf{next->next!==it} }.filterIsInstance<Activity>().firstOrNull()
-        val controller=activity?.let{WindowCompat.getInsetsController(it.window,view)}
+        val decor=activity?.window?.decorView
+        val controller=activity?.let{WindowCompat.getInsetsController(it.window,it.window.decorView)}
+        val owner=activity as? LifecycleOwner
         val status=controller?.isAppearanceLightStatusBars
         val navigation=controller?.isAppearanceLightNavigationBars
-        controller?.isAppearanceLightStatusBars = !dark
-        controller?.isAppearanceLightNavigationBars = !dark
+        var active=true
+        fun applyContrast(){
+            if(active){controller?.isAppearanceLightStatusBars = !dark;controller?.isAppearanceLightNavigationBars = !dark}
+        }
+        val queued=Runnable{applyContrast()}
+        val focus=android.view.ViewTreeObserver.OnWindowFocusChangeListener{if(it)applyContrast()}
+        val observer=LifecycleEventObserver{_,ev->if(ev==Lifecycle.Event.ON_RESUME){applyContrast();decor?.post(queued)}}
+        val tree=decor?.viewTreeObserver
+        applyContrast();decor?.post(queued)
+        if(tree?.isAlive==true)tree.addOnWindowFocusChangeListener(focus)
+        owner?.lifecycle?.addObserver(observer)
         onDispose {
+            active=false;decor?.removeCallbacks(queued)
+            if(tree?.isAlive==true)tree.removeOnWindowFocusChangeListener(focus)
+            else decor?.viewTreeObserver?.takeIf{it.isAlive}?.removeOnWindowFocusChangeListener(focus)
+            owner?.lifecycle?.removeObserver(observer)
             if(status!=null)controller?.isAppearanceLightStatusBars=status
             if(navigation!=null)controller?.isAppearanceLightNavigationBars=navigation
         }

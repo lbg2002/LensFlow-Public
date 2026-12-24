@@ -1,13 +1,14 @@
 plugins { id("com.android.application"); id("org.jetbrains.kotlin.plugin.compose") }
 val externalAce=findProject(":ace-vendor-local")!=null
-val privateEdition=externalAce && providers.gradleProperty("lensflowCanonAdapterDir").isPresent
-val privateResources=providers.gradleProperty("lensflowPrivateResourcesDir").orNull?.let(::file)?.canonicalFile
-require(!privateEdition || (privateResources!=null && privateResources.resolve("AndroidManifest.xml").isFile && !privateResources.toPath().startsWith(rootDir.canonicalFile.toPath()))) { "Private resources must stay outside the public checkout" }
+val embeddedFull=providers.gradleProperty("lensflowFullEdition").orNull=="true"
+val privateEdition=externalAce && (embeddedFull || providers.gradleProperty("lensflowCanonAdapterDir").isPresent)
+val privateResources=providers.gradleProperty("lensflowPrivateResourcesDir").orNull?.let(::file)?.canonicalFile ?: if(embeddedFull)rootProject.file("adapters/ace-secure").canonicalFile else null
+require(!privateEdition || (privateResources!=null && privateResources.resolve("AndroidManifest.xml").isFile && (if(embeddedFull)privateResources==rootProject.file("adapters/ace-secure").canonicalFile else !privateResources.toPath().startsWith(rootDir.canonicalFile.toPath())))) { "Private edition resources must be explicitly provisioned" }
 val aceLocalHttp=externalAce && providers.gradleProperty("lensflowAceLocalHttp").orNull=="true"
 val requestedPlatform = 37
 android {
     namespace = "dev.lensflow.app"; compileSdk { version = release(37) { minorApiLevel = 0 } }
-    defaultConfig { applicationId = if(privateEdition)"dev.lensflow.app" else "dev.lensflow.app.community"; buildConfigField("boolean","PRIVATE_CAMERA_EDITION",privateEdition.toString());buildConfigField("String","RELEASE_REPOSITORY","\"lbg2002/"+(if(privateEdition)"LensFlow" else "LensFlow-Public")+"\""); minSdk = 31; targetSdk = 37; versionCode = 5; versionName = "0.3.0"; if(externalAce)ndk { abiFilters += "arm64-v8a" }; manifestPlaceholders["lensflowPolicyResource"]=if(aceLocalHttp)"@xml/ace_camera_network" else "@xml/lensflow_tls_only" }
+    defaultConfig { applicationId = if(privateEdition)"dev.lensflow.app" else "dev.lensflow.app.community"; buildConfigField("boolean","PRIVATE_CAMERA_EDITION",privateEdition.toString());minSdk = 31; targetSdk = 37; versionCode = 7; versionName = "0.3.2"; if(externalAce)ndk { abiFilters += "arm64-v8a" }; manifestPlaceholders["lensflowPolicyResource"]=if(aceLocalHttp)"@xml/ace_camera_network" else "@xml/lensflow_tls_only" }
     buildTypes { getByName("debug") { applicationIdSuffix=".preview"; versionNameSuffix="-debug" } }
     if(externalAce)sourceSets.getByName("main").manifest.srcFile(privateResources!!.resolve("AndroidManifest.xml"))
     if(aceLocalHttp)sourceSets.getByName("main").res.srcDir(privateResources!!.resolve("res"))

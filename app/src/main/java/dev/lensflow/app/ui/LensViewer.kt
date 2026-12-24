@@ -152,7 +152,7 @@ private suspend fun tile(ctx:Context,uri:String,h:Header,v:ViewMap,s:IntSize):Ti
     }
 }
 
-@Composable internal fun PhotoViewer(p:LensPhoto,rev:Long,camera:Boolean,canDetail:Boolean,back:()->Unit,shift:(Int)->Unit,info:()->Unit,action:(String)->Unit,canPlay:Boolean=true){
+@Composable internal fun PhotoViewer(p:LensPhoto,rev:Long,camera:Boolean,canDetail:Boolean,back:()->Unit,shift:(Int)->Unit,info:()->Unit,action:(String)->Unit,canPlay:Boolean=true,index:Int=0,count:Int=1){
     var shown by remember{mutableStateOf(true)}
     var look by remember(p.id,rev){mutableStateOf(Look())}
     CompositionLocalProvider(LocalInk provides palette(true,I.saver)){
@@ -167,14 +167,31 @@ private suspend fun tile(ctx:Context,uri:String,h:Header,v:ViewMap,s:IntSize):Ti
             }else Stage(p,rev,look,{look=it},Modifier.fillMaxSize(),{shown=!shown},shift,info)
             if(shown){
                 Glass(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(8.dp),18){Row(verticalAlignment=Alignment.CenterVertically){
-                    IconAct("back","返回",back);Column(Modifier.weight(1f)){Text(p.name,color=I.fg,fontSize=15.sp);Text(p.previewLabel,color=I.sub,fontSize=11.sp)};IconAct("info","文件信息",info)
+                    IconAct("back","返回",back);Column(Modifier.weight(1f)){Text(p.name,color=I.fg,fontSize=14.sp,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis);Text((index+1).toString()+" / "+count+"  ·  "+p.previewLabel,color=I.sub,fontSize=12.sp,maxLines=1)};IconAct("info","文件信息",info)
                 }}
-                Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(8.dp),horizontalAlignment=Alignment.CenterHorizontally){
-                    Glass(radius=22){Row(verticalAlignment=Alignment.CenterVertically){IconAct("back","上一张",{shift(-1)});if(!p.isVideo)Chip(if(look.z>1.01f)"适屏" else "放大",false){look=if(look.z>1.01f)Look() else Look(2f)};IconAct("next","下一张",{shift(1)})}}
-                    if(canDetail)Act("读取高清 JPEG",{action("detail")})
-                    Spacer(Modifier.height(4.dp));Glass(radius=28){Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal=8.dp)){
-                        if(camera)IconAct("download","下载",{action("download")},caption=true);IconAct("heart","收藏",{action("favorite")},selected=p.favorite,caption=true);IconAct("share","分享",{action("share")},caption=true);IconAct("delete","删除",{action("delete")},caption=true,enabled=!camera||p.members.any{it.deleteAllowed})
-                    }}
+                Column(Modifier.align(Alignment.BottomCenter).widthIn(max=530.dp).fillMaxWidth().padding(12.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                    if(canDetail)Act("读取高清 JPEG",{action("detail")},modifier=Modifier.padding(bottom=6.dp))
+                    BoxWithConstraints(Modifier.fillMaxWidth()){
+                    val compact=maxWidth<335.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale>=1.3f
+                    Glass(radius=28){
+                        Row(Modifier.fillMaxWidth().padding(horizontal=5.dp,vertical=5.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(1.dp)){
+                            if(!compact)IconAct("back","上一张",{shift(-1)},Modifier.weight(1f),enabled=index>0,caption=true)
+                            if(camera)IconAct("download","下载",{action("download")},Modifier.weight(1f),caption=true)
+                            IconAct("heart","收藏",{action("favorite")},Modifier.weight(1f),selected=p.favorite,caption=true)
+                            IconAct("share","分享",{action("share")},Modifier.weight(1f),caption=true)
+                            Box(Modifier.weight(1f)){
+                                var more by remember { mutableStateOf(false) }
+                                IconAct("more","更多",{more=true},Modifier.fillMaxWidth(),caption=true)
+                                DropdownMenu(expanded=more,onDismissRequest={more=false}){
+                                    if(compact){DropdownMenuItem(text={Text("上一张")},enabled=index>0,onClick={more=false;shift(-1)});DropdownMenuItem(text={Text("下一张")},enabled=index+1<count,onClick={more=false;shift(1)})}
+                                    if(!p.isVideo)DropdownMenuItem(text={Text(if(look.z>1.01f)"适屏" else "放大")},onClick={more=false;look=if(look.z>1.01f)Look() else Look(2f)})
+                                    DropdownMenuItem(text={Text("删除文件")},enabled=!camera||p.members.any{it.deleteAllowed},onClick={more=false;action("delete")})
+                                }
+                            }
+                            if(!compact)IconAct("next","下一张",{shift(1)},Modifier.weight(1f),enabled=index+1<count,caption=true)
+                        }
+                    }
+                    }
                 }
             }
         }

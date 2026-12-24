@@ -4,13 +4,16 @@ from pathlib import Path
 from hashlib import sha1,sha256
 import json
 root=Path(__file__).resolve().parents[1]
-roots={"app","core","camera-android","ace-camera","gradle","docs","scripts","third-party"}
-top={"README.md","LEGAL.md",".gitignore","build.gradle.kts","settings.gradle.kts","gradle.properties","gradlew","gradlew.bat"}
+roots={"app","core","camera-android","ace-camera","gradle","docs","scripts","third-party","adapters"}
+top={"README.md","LICENSE","LEGAL.md",".gitignore","build.gradle.kts","settings.gradle.kts","gradle.properties","gradlew","gradlew.bat"}
 skip={"build",".gradle",".kotlin","__pycache__",".git",".cache","ace-secure","vendor-audit","vendor-local","sdk-local"}
+adapter_paths=['adapters/README.md', 'adapters/ace-secure/AndroidManifest.xml', 'adapters/ace-secure/res/xml/ace_camera_network.xml', 'adapters/ace-vendor-local/build.gradle.kts', 'adapters/ace-vendor-local/src/main/AndroidManifest.xml', 'adapters/ace-vendor-local/src/main/kotlin/dev/lensflow/ace/binding/AceEndpointPolicy.kt', 'adapters/ace-vendor-local/src/main/kotlin/dev/lensflow/ace/binding/AceSdkBinding.kt', 'adapters/ace-vendor-local/src/test/kotlin/dev/lensflow/ace/binding/AceEndpointPolicyCheck.kt', 'adapters/canon/src/main/kotlin/dev/lensflow/camera/ApprovedWifiProfiles.kt', 'adapters/canon/src/main/kotlin/dev/lensflow/camera/BoundWifiReader.kt', 'adapters/canon/src/main/kotlin/dev/lensflow/camera/CameraDigest.kt', 'adapters/canon/src/main/kotlin/dev/lensflow/camera/CameraWifi.kt', 'adapters/canon/src/main/kotlin/dev/lensflow/camera/CanonR50ReadProvider.kt', 'adapters/canon/src/main/kotlin/dev/lensflow/camera/TransportPolicy.kt', 'adapters/canon/src/main/kotlin/dev/lensflow/camera/WifiPhotoSession.kt', 'adapters/canon/src/main/kotlin/dev/lensflow/camera/WifiReadTransport.kt', 'adapters/canon/src/test/kotlin/dev/lensflow/camera/CanonR50ReadProviderTest.kt', 'adapters/canon/src/test/kotlin/dev/lensflow/camera/TransportPolicyTest.kt']
 files=[]
 for p in sorted(root.rglob('*')):
  rel=p.relative_to(root);name=str(rel)
- if any(i in skip for i in rel.parts) or not p.is_file():continue
+ if any(i in skip for i in rel.parts) and not name in adapter_paths:continue
+ if not p.is_file():continue
+ if rel.parts[0]=="adapters" and name not in adapter_paths:raise ValueError("unreviewed adapter file: "+name)
  if p.is_symlink():raise ValueError(name)
  if len(rel.parts)==1:
   if name not in top:continue
@@ -20,6 +23,6 @@ for p in sorted(root.rglob('*')):
  data=p.read_bytes()
  if p.suffix!='.jar':
   for marker in (b'drive.google.com/file/',b'chatgpt.com/c/',b'BEGIN PRIVATE KEY',b'BEGIN RSA PRIVATE KEY',b'github_pat_',b'ghp_',b'/home/lbg2002/',b'ver120',b'ver100',b'CanonR50ReadProvider'):
-   if marker in data and name!='scripts/public_manifest.py':raise ValueError("restricted marker in "+name)
+   if marker in data and name!='scripts/public_manifest.py' and not (name in adapter_paths and marker in (b'ver120',b'ver100',b'CanonR50ReadProvider')):raise ValueError("restricted marker in "+name)
  files.append({"path":name,"mode":"100755" if name=="gradlew" else "100644","sha":sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest(),"sha256":sha256(data).hexdigest()})
 print(json.dumps(files,ensure_ascii=False))

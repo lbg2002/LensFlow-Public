@@ -3,6 +3,8 @@ package dev.lensflow.ace
 import android.content.ContentResolver
 import android.database.Cursor
 import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import java.nio.ByteBuffer
 import android.net.Uri
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
@@ -133,16 +135,37 @@ class AceDirectorySession private constructor(private val resolver:ContentResolv
     fun cancelRead(){copy.get()?.cancel();runCatching {stream.get()?.close()}}
     fun thumbnail(ref:Ref):ByteArray? {
         val e=entry(ref)?:return null
-        if(e.doc.flags and D.FLAG_SUPPORTS_THUMBNAIL.toLong()==0L)return null
+        val fast=e.doc.flags and D.FLAG_SUPPORTS_THUMBNAIL.toLong()!=0L
+        val fallback=LocalThumbnailPolicy.allowed(tree.authority,e.asset?.kind,e.doc.mime,e.doc.size)
+        if(!fast&&!fallback)return null
         val s=begin()
         try {
-            if(!current(e,s)) return null
-            val b=resolver.loadThumbnail(uri(e.doc.id),Size(320,320),s)
-            return try {
-                if(b.width !in 1..640 || b.height !in 1..640) null
-                else ByteArrayOutputStream().use { out -> if(b.compress(Bitmap.CompressFormat.JPEG,78,out) && out.size()<=512*1024)out.toByteArray() else null }
-            } finally { b.recycle() }
-        } catch(_:FileNotFoundException){return null} finally {done(s)}
+            if(!current(e,s))return null
+            // Call provider thumbnail first; fallback is intentionally limited to original JPEG files
+            // from known Android local document providers, never a cloud provider or wireless source.
+            val b=if(fast)try{resolver.loadThumbnail(uri(e.doc.id),Size(320,320),s)}
+                catch(_:Exception){active();s.throwIfCanceled();null} else null
+            val bitmap=b ?: if(fallback&&copy.get()==null)try{
+                val fd=resolver.openFileDescriptor(uri(e.doc.id),"r",s)?:return null
+                val bytes=ParcelFileDescriptor.AutoCloseInputStream(fd).use{input->
+                    LocalThumbnailPolicy.read(input,e.doc.size!!.toInt()){active();s.throwIfCanceled()}
+                }
+                active();s.throwIfCanceled()
+                ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))){decoder,info,_->
+                    require(info.mimeType=="image/jpeg")
+                    val (w,h)=LocalThumbnailPolicy.target(info.size.width,info.size.height)
+                    decoder.setTargetSize(w,h)
+                    decoder.allocator=ImageDecoder.ALLOCATOR_SOFTWARE
+                    decoder.memorySizePolicy=ImageDecoder.MEMORY_POLICY_LOW_RAM
+                    decoder.setOnPartialImageListener{false}
+                }
+            }catch(_:Exception){return null} else return null
+            return try{
+                active();s.throwIfCanceled()
+                if(!current(e,s)||bitmap.width !in 1..640||bitmap.height !in 1..640)null
+                else ByteArrayOutputStream().use{out->if(bitmap.compress(Bitmap.CompressFormat.JPEG,78,out)&&out.size()<=512*1024)out.toByteArray() else null}
+            }finally{bitmap.recycle()}
+        } catch(_:IOException){return null} finally {done(s)}
     }
     @Synchronized private fun proxy(e:Entry):Entry? = index.resolve(e.parent,e.doc.name,e.doc.id)?.let(entries::get)
     fun originalUri(ref:Ref):Uri? {

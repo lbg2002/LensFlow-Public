@@ -8,15 +8,19 @@ Public build (the default, no vendor Maven repository, no vendor binaries):
 
 Compact is deliberately unsigned. Distribution uses a separate project-owned key, never a shared debug key. The community package is dev.lensflow.app.community.preview; its update endpoint uses LensFlow-Public. It cannot overwrite the private camera edition.
 
-Private build (only for the authorized owner, using separately provisioned local directories):
+Full build (dual-camera edition, from the same public source; official authorized Maven access still required):
 
     ./gradlew --no-daemon --max-workers=2 \
-      -PlensflowCanonAdapterDir="$PRIVATE_ADAPTERS/canon" \
-      -PlensflowAceVendorDir="$PRIVATE_ADAPTERS/ace-vendor-local" \
-      -PlensflowPrivateResourcesDir="$PRIVATE_ADAPTERS/ace-secure" \
-      -PlensflowAceLocalHttp=true :app:assembleCompact
+      -PlensflowFullEdition=true -PlensflowAceLocalHttp=true \
+      :core:coreChecks :camera-android:testDebugUnitTest :ace-camera:testDebugUnitTest :app:testDebugUnitTest :app:assembleCompact
 
-The Canon implementation and its tests are injected via the camera library source set; empty/public builds compile a fail-closed fallback implementing the same contract. The other camera adapter is an explicit local Gradle module. The private manifest/resources and credentials are never committed. Both adapters are required in private mode; do not substitute another person's SDK, keys or credentials. The original private package and existing private signing identity are preserved locally. Updates for that edition check the original private repository, not the public repository.
+This direct command is for developer checks; for an installable update, use the private repository's verified local build wrapper with the original key. It checks the existing package, complete signer and version before delivering an APK. The source now includes the independently authored calls in adapters/canon, adapters/ace-vendor-local, and adapters/ace-secure; no manufacturer SDK archives, original source/examples/reference documents, API credentials or signing keys are included. The default public build does not resolve or link any manufacturer SDK.
+
+Legacy external adapter parameters continue to work for old authorized local environments. Do not mix them with the embedded full mode. The full mode resolves the licensed Camera SDK from the official Maven repository; credentials must be configured by an authorized developer in a private Gradle user configuration, never the public project. The user's existing original application signature stays local.
+
+Both editions check the same public Releases feed but select different fixed filenames: LensFlow-Public-<version>.apk and LensFlow-Full-<version>-ARM64.apk. The exact installed package, full signer set, version and release digest must match the chosen edition. A missing full asset cannot fall back to public. Neither edition is silently installed.
+
+The project owner confirmed authorization to publish independent integration source and the full application. Manufacturer binary distribution must still meet all applicable license and third-party notice obligations. SDK binaries, confidential references, personal data, credentials and signing keys remain outside the repository. The full app prompts for valid third-party SDK privacy consent before SDK initialization, and declining does not prevent other features. Camera and MagicOS hardware acceptance remains pending.
 
 A new change to common code is not yet a private APK update: build and test both modes, increment versionCode with versionName in app/build.gradle.kts, then sign and verify each target separately. Interface changes require updating corresponding provider(s); normal UI changes do not require a second UI copy. No source-set patching is necessary.
 

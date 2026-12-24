@@ -30,7 +30,7 @@ class MainActivity:ComponentActivity(){
         setContent{ LensFlowApp(ctl.state,ctl::dispatch) }
         ctl.start()
     }
-    override fun onResume(){super.onResume();if(::ctl.isInitialized)ctl.reloadLocal()}
+    override fun onResume(){super.onResume();if(::ctl.isInitialized){ctl.reloadLocal();ctl.firstAcePrivacy()}}
     override fun onPause(){if(::ctl.isInitialized)ctl.cancelPendingShare();super.onPause()}
     override fun onStop(){if(::ctl.isInitialized)ctl.pauseForeground();super.onStop()}
     override fun onDestroy(){if(::ctl.isInitialized)ctl.close();super.onDestroy()}

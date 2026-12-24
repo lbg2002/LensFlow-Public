@@ -45,7 +45,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     private var usbGrant:Closeable?=null
     private var usbKey:String?=null
     private val visibleOnly=ConcurrentHashMap.newKeySet<String>()
-    fun pauseForeground(){localTrashFence.invalidate();if(visibleOnly.isNotEmpty()){val a=aceSession;if(a!=null)Thread({a.cancelRead()},"LensFlow-pause-copy").start()};if(state.playback!=null)state=state.copy(playback=null);if(wifiResource.get()!=null||wifiForegroundAttempt||aceRadio!=null||aceLinking)reset();visibleOnly.forEach{cancellation[it]?.set(true)}}
+    fun pauseForeground(){localTrashFence.invalidate();downloadCancel?.set(true);if(visibleOnly.isNotEmpty()){val a=aceSession;if(a!=null)Thread({a.cancelRead()},"LensFlow-pause-copy").start()};if(state.playback!=null)state=state.copy(playback=null);if(wifiResource.get()!=null||wifiForegroundAttempt||aceRadio!=null||aceLinking)reset();visibleOnly.forEach{cancellation[it]?.set(true)}}
     private var wifiForegroundAttempt=false
     private val wifiResource=java.util.concurrent.atomic.AtomicReference<Closeable?>(null)
     private var wifiSession:WifiAlbum?=null
@@ -81,16 +81,52 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         val pending=aceHandshake;val radio=aceRadio;aceHandshake=null;aceRadio=null
         if(pending!=null || radio!=null)Thread({runCatching{pending?.close()};runCatching{radio?.close()}},"LensFlow-radio-close").start()
     }
+    private var aceConsentDialog:AlertDialog?=null
+    private fun aceAllowed()=AcePrivacyPolicy.allowed(BuildConfig.PRIVATE_CAMERA_EDITION,AceSdkBinding.available,prefs.getInt(AcePrivacyPolicy.PREF_KEY,0))
+    fun firstAcePrivacy(){
+        if(!BuildConfig.PRIVATE_CAMERA_EDITION||!AceSdkBinding.available||act.isFinishing||act.isDestroyed)return
+        if(prefs.getInt(AcePrivacyPolicy.SEEN_KEY,0)!=AcePrivacyPolicy.NOTICE_REVISION)showAcePrivacy()
+    }
+    private fun showAcePrivacy(){
+        if(!BuildConfig.PRIVATE_CAMERA_EDITION||!AceSdkBinding.available||act.isFinishing||act.isDestroyed||aceConsentDialog?.isShowing==true)return
+        val accepted=aceAllowed()
+        fun rememberDecision(allow:Boolean){
+            val edit=prefs.edit().putInt(AcePrivacyPolicy.SEEN_KEY,AcePrivacyPolicy.NOTICE_REVISION)
+            if(allow)edit.putInt(AcePrivacyPolicy.PREF_KEY,AcePrivacyPolicy.NOTICE_REVISION)else edit.remove(AcePrivacyPolicy.PREF_KEY)
+            // Gate uses in-memory SharedPreferences immediately. Never accept without explicit choice.
+            edit.apply()
+            if(!allow && (aceRadio!=null||aceLinking))reset()
+            say(if(allow)"已记录影石 SDK 同意。仅在您主动连接时启动。" else "影石 SDK 功能未启用；目录和其他相机功能仍可用。")
+        }
+        val msg=AcePrivacyPolicy.DISCLOSURE+(if(accepted)"\n\n当前已同意。若撤回，将关闭正在使用的影石无线会话；如需立即停止已初始化 SDK 的整个进程，请退出并通过系统停止本应用。" else "\n\n只有选择同意后才允许启动影石 SDK，不同意也可继续使用其他功能。")
+        val dialog=AlertDialog.Builder(act).setTitle("影石 SDK 隐私与用户选择").setMessage(msg)
+            .setNeutralButton("阅读影石隐私政策",null)
+        if(accepted){
+            dialog.setNegativeButton("关闭",null).setPositiveButton("撤回并断开"){_,_->rememberDecision(false)}
+        }else{
+            dialog.setNegativeButton("不同意，继续使用"){_,_->rememberDecision(false)}
+                .setPositiveButton("同意影石 SDK 隐私"){_,_->rememberDecision(true)}
+                .setOnCancelListener{rememberDecision(false)}
+        }
+        val shown=dialog.create();aceConsentDialog=shown
+        shown.setOnDismissListener{if(aceConsentDialog===shown)aceConsentDialog=null}
+        shown.show()
+        shown.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener{
+            runCatching{act.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(AcePrivacyPolicy.PRIVACY_URL)).addCategory(Intent.CATEGORY_BROWSABLE))}
+                .onFailure{say("无法打开浏览器。请手动访问影石官网隐私政策。")}
+        }
+    }
     private fun connectAce(){
         if(state.cameraFamily!=CameraFamily.INSTA_ACE_PRO || cancellation.isNotEmpty() || state.connection.busy)return
         if(!AceSdkBinding.available)return say("此构建不包含影石官方无线模块；仍可选择素材文件夹")
+        if(!aceAllowed()){showAcePrivacy();return}
         val g=reset();aceLinking=true
         state=state.copy(connection=state.connection.copy(name="Insta360 Ace Pro",busy=true,status="等待机身授权",detail="请先连接相机 Wi-Fi，并在机身确认读取"))
         val once=AtomicBoolean()
         fun failure(){if(valid(g)){reset();say("未取得 Ace Pro 无线只读会话。请确认 Wi-Fi、机身授权及局域网权限，再重试。")}}
         val timeout=Runnable{if(valid(g) && aceLinking)failure()};aceTimeout=timeout;main.postDelayed(timeout,handshakeLimit)
         fun launch(){
-            if(!valid(g))return
+            if(!valid(g)||!aceAllowed()){if(valid(g))failure();return}
             try{aceHandshake=AceSdkBinding.connect(act){result->
                 // Always deliver or discard a connection even if Activity was destroyed.
                 val link=result.getOrNull()
@@ -652,36 +688,100 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         LensAction.ChooseDirectory->treePicker()
         LensAction.ClearCache->work{cacheEpoch.incrementAndGet();val hd=File(app.cacheDir,"lens-detail");hd.listFiles()?.filter{it.isFile&&it.canonicalFile.parentFile==hd.canonicalFile}?.forEach{it.delete()};val d=thumbnailDir();d.listFiles()?.filter{it.isFile&&it.canonicalFile.parentFile==d.canonicalFile}?.forEach{it.delete()};AndroidShare(app).cleanExpired(false);ui{cached.clear();state=state.copy(camera=state.camera.map{p->p.copy(previewUri=p.detailUri?.takeUnless{it.startsWith("file:")},detailUri=p.detailUri?.takeUnless{it.startsWith("file:")})},cacheStatus="已清理缩略图；公开原图和有效分享不变");say("缓存已清理")}}
         LensAction.CheckUpdate->checkRelease()
+        LensAction.AcePrivacy->showAcePrivacy()
         LensAction.ClearStatus->state=state.copy(status=null)
     };if(e is LensAction.Theme||e is LensAction.Glass||e is LensAction.Columns||e is LensAction.PresetList||e is LensAction.SetDefaultTarget)state=state.copy(settings=settings())
     }catch(ex:Exception){say(ex.message?.take(200)?:"操作未完成")}}
     private var checkingRelease=false
+    private var downloadCancel:AtomicBoolean?=null
     private fun checkRelease(){
         if(act.isDestroyed||act.isFinishing)return
         val heading="当前版本：${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）\n\n"
+        val edition=ReleaseAssetRules.edition(BuildConfig.PRIVATE_CAMERA_EDITION,app.packageName)
+        val options=when(edition){
+            ReleaseEdition.FULL->"仅检查并下载完整双相机 ARM64 发行包。"
+            ReleaseEdition.PUBLIC->"仅检查并下载公版发行包。"
+            null->"此安装不支持联网下载，请选择同签名本地 APK。"
+        }+" 预览版不会自动下载。"
         val dialog=AlertDialog.Builder(act).setTitle("检查软件更新")
-            .setMessage(heading+"正在检查官方发布记录。无需等待即可打开发布页或选择本地 APK。")
-            .setNeutralButton("取消",null)
-            .setNegativeButton("打开 GitHub 发布页"){_,_->runCatching{
+            .setMessage(heading+options+"\n正在核对发布记录。")
+            .setNeutralButton("官方发布页"){_,_->runCatching{
                 act.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(ReleaseUpdates.PAGE)).addCategory(Intent.CATEGORY_BROWSABLE))
             }.onFailure{say("无法打开浏览器，请手动访问 GitHub 发布页")}}
-            .setPositiveButton("选择本地 APK"){_,_->act.pickUpdate()}.show()
+            .setNegativeButton("本地 APK"){_,_->act.pickUpdate()}
+            .setPositiveButton("关闭",null).show()
         if(checkingRelease){dialog.setMessage(heading+"已有检查任务；也可打开发布页或选择本地 APK。");return}
         checkingRelease=true
         work{
-            val r=ReleaseUpdates.query(BuildConfig.VERSION_NAME)
+            val r=ReleaseUpdates.query(BuildConfig.VERSION_NAME,edition)
             ui{
                 checkingRelease=false
                 say(r.text)
-                if(dialog.isShowing&&!act.isDestroyed&&!act.isFinishing)dialog.setMessage(heading+r.text)
+                if(dialog.isShowing&&!act.isDestroyed&&!act.isFinishing){
+                    val asset=r.asset
+                    dialog.setMessage(heading+r.text+(if(asset!=null)"\n大小：%.2f MB".format(java.util.Locale.ROOT,asset.bytes/1_000_000.0) else ""))
+                    if(asset!=null && ReleaseAssetRules.validFor(asset,edition)){
+                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).apply{
+                            text="下载更新";setOnClickListener{dialog.dismiss();downloadUpdate(asset)}
+                        }
+                    }
+                }
             }
         }
     }
-    fun inspectUpdate(uri:Uri){work{val updates=LocalApkUpdates(app);val selected=updates.inspect(uri);ui{
-        if(act.isFinishing||act.isDestroyed){work{updates.discard(selected)};return@ui}
-        AlertDialog.Builder(act).setTitle("核对本地更新包").setMessage("同包名、同签名且版本更新：${selected.versionName}（${selected.versionCode}）。不从网络下载；最终由系统确认安装。")
-            .setNegativeButton("取消"){_,_->work{updates.discard(selected)}}.setOnCancelListener{work{updates.discard(selected)}}.setPositiveButton("交给系统安装器"){_,_->work{val intent=updates.prepareInstall(selected);ui{if(!act.isFinishing&&!act.isDestroyed)runCatching{act.startActivity(intent)}.onFailure{say("系统未能打开安装界面")}}}}.show()
-    }}}
-    fun close(){stopAce();stopWifi();localTrashFence.invalidate();stop.set(true);sessionGeneration.incrementAndGet();cancellation.values.forEach{it.set(true)};usbGrant?.close();val s=usb;usb=null
+    private fun downloadUpdate(asset:ReleaseAsset){
+        val edition=ReleaseAssetRules.edition(BuildConfig.PRIVATE_CAMERA_EDITION,app.packageName)
+        if(!ReleaseAssetRules.validFor(asset,edition)||downloadCancel!=null||act.isFinishing||act.isDestroyed)return
+        val cancelled=AtomicBoolean(false);downloadCancel=cancelled
+        val dialog=AlertDialog.Builder(act).setTitle("下载${if(edition==ReleaseEdition.FULL)"完整版" else "公版"}更新 ${asset.tag}")
+            .setMessage("正在等待下载…").setNegativeButton("取消"){_,_->cancelled.set(true)}
+            .setOnCancelListener{cancelled.set(true)}.show()
+        val updates=LocalApkUpdates(app)
+        work{
+            val result=runCatching{updates.inspectDownload(asset,{cancelled.get()||stop.get()}){n->ui{
+                if(dialog.isShowing)dialog.setMessage("%.2f / %.2f MB（%d%%）".format(java.util.Locale.ROOT,n/1_000_000.0,asset.bytes/1_000_000.0,(100*n/asset.bytes).toInt()))
+            }}}
+            val candidate=result.getOrNull()
+            if(candidate!=null&&(cancelled.get()||stop.get()))updates.discard(candidate)
+            ui{
+                downloadCancel=null
+                dialog.dismiss()
+                if(candidate!=null&&!cancelled.get()&&!act.isFinishing&&!act.isDestroyed)confirmUpdate(updates,candidate,true)
+                else {if(candidate!=null)work{updates.discard(candidate)};say(if(cancelled.get())"已取消下载" else result.exceptionOrNull()?.message?.take(160)?:"更新未完成")}
+            }
+        }
+    }
+    fun inspectUpdate(uri:Uri){work{
+        val updates=LocalApkUpdates(app);val selected=updates.inspect(uri)
+        ui{confirmUpdate(updates,selected,false)}
+    }}
+    private fun confirmUpdate(updates:LocalApkUpdates,selected:UpdateCandidate,downloaded:Boolean){
+        if(act.isFinishing||act.isDestroyed){work{updates.discard(selected)};return}
+        val msg="同包名、同签名、版本递增：${selected.versionName}（${selected.versionCode}）。"+(if(downloaded)"已验证官方资产 SHA-256 与完整大小。" else "已检查本地 APK。")+"最终由 Android 系统确认安装。"
+        val dialog=AlertDialog.Builder(act).setTitle("核对更新包").setMessage(msg)
+            .setNegativeButton("取消"){_,_->work{updates.discard(selected)}}.setOnCancelListener{work{updates.discard(selected)}}
+            .setPositiveButton("交给系统安装器",null).show()
+        val install=dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+        install.setOnClickListener{
+            if(!updates.canRequestInstall()){
+                AlertDialog.Builder(act).setTitle("需要系统安装授权")
+                    .setMessage("请在系统设置中允许 LensFlow 请求安装应用，返回这里后再次点击安装。不会自动授权或安装。")
+                    .setNegativeButton("取消",null).setPositiveButton("打开系统设置"){_,_->runCatching{
+                        act.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+app.packageName)))
+                    }.onFailure{say("无法打开系统授权设置")}}.show()
+            }else{
+                install.isEnabled=false
+                work{
+                    val result=runCatching{updates.prepareInstall(selected)}
+                    ui{
+                        install.isEnabled=true
+                        result.onSuccess{intent->if(dialog.isShowing&&!act.isFinishing&&!act.isDestroyed)runCatching{act.startActivity(intent)}.onSuccess{dialog.dismiss()}.onFailure{say("系统未能打开安装界面")}}
+                            .onFailure{say(it.message?.take(160)?:"无法核验更新包");dialog.setMessage(msg+"\n安装准备失败："+(it.message?.take(120)?:"未知错误"))}
+                    }
+                }
+            }
+        }
+    }
+    fun close(){aceConsentDialog?.dismiss();aceConsentDialog=null;downloadCancel?.set(true);stopAce();stopWifi();localTrashFence.invalidate();stop.set(true);sessionGeneration.incrementAndGet();cancellation.values.forEach{it.set(true)};usbGrant?.close();val s=usb;usb=null
         thumbs.shutdownNow();io.shutdownNow();Thread({runCatching{s?.close()};runCatching{db.close()}},"LensFlow-close").start()}
 }

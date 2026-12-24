@@ -80,6 +80,7 @@ sealed interface LensAction {
     object ChooseDirectory:LensAction
     object ClearCache:LensAction
     object CheckUpdate:LensAction
+    object AcePrivacy:LensAction
     object ClearStatus:LensAction
 }
 
@@ -169,14 +170,39 @@ internal fun LensScreenState.aceSourceStatus():String = when {
     connection.busy -> "读取中"
     aceFolderLabel!=null -> "素材文件夹"
     aceWireless() -> "无线已连接"
-    else -> "选择来源"
+    else -> "未连接"
 }
 internal fun LensScreenState.canPlayVideo(source:Source):Boolean =
     source==Source.LOCAL || (cameraFamily==CameraFamily.INSTA_ACE_PRO && aceFolderLabel!=null)
-internal fun LensScreenState.shareNeedsLocalVideo(source:Source,members:List<LensMember>):Boolean =
-    source==Source.CAMERA && cameraFamily==CameraFamily.INSTA_ACE_PRO && aceFolderLabel==null && members.any{it.format==Format.VIDEO}
+internal fun LensScreenState.shareNeedsLocalOriginal(source:Source,members:List<LensMember>):Boolean =
+    source==Source.CAMERA && cameraFamily==CameraFamily.INSTA_ACE_PRO && aceFolderLabel==null && members.isNotEmpty()
 
 /** The disclosure is per attempt: never persist acceptance, and reject a stale confirm. */
 internal fun LensScreenState.aceMayConnectWifi():Boolean =
     cameraFamily==CameraFamily.INSTA_ACE_PRO && aceSdkAvailable && !connection.online &&
         !connection.busy && aceFolderLabel==null && !connection.demo
+
+internal fun filterTitle(f:Filter):String = when(f){
+    Filter.ALL->"全部"; Filter.PHOTOS->"照片"; Filter.VIDEOS->"视频"; Filter.RAW->"RAW"; Filter.JPEG->"JPEG"
+    Filter.SAVED->"已保存"; Filter.UNSAVED->"未保存"; Filter.STARS->"收藏"; Filter.IMPORTS->"导入"
+    Filter.RESULTS->"处理结果"; Filter.DOWNLOADS->"相机下载"
+}
+internal fun availableFilters(source:Source,family:CameraFamily):List<Filter> =
+    listOf(Filter.ALL)+(if(source==Source.LOCAL||family==CameraFamily.INSTA_ACE_PRO)listOf(Filter.PHOTOS,Filter.VIDEOS)else emptyList())+
+    listOf(Filter.RAW,Filter.JPEG,Filter.STARS,Filter.SAVED,Filter.UNSAVED)+
+    (if(source==Source.LOCAL)listOf(Filter.DOWNLOADS,Filter.IMPORTS,Filter.RESULTS)else emptyList())
+
+/** Do not silently re-copy saved files when a wireless source requires local sharing. */
+internal fun originalsToSave(selected:List<LensMember>):List<LensMember> = selected.filterNot{it.saved}
+
+internal fun dateTitle(date:String):String = if(date.equals("undated",ignoreCase=true)||date.isBlank())"日期未知" else date
+
+/** System shares attach no unsolicited text; only explicit per-target defaults may prefill. */
+internal fun initialSharePrompt(target:String?,settings:LensSettings):String =
+    target?.let {settings.promptByApp[it]} .orEmpty()
+
+/** Build edition is not the GitHub release channel; historical package suffixes are not release evidence. */
+internal data class UpdateAboutCopy(val edition:String,val action:String,val detail:String)
+internal fun updateAboutCopy(privateEdition:Boolean):UpdateAboutCopy = if(privateEdition)
+    UpdateAboutCopy("完整双相机版","检查正式更新","仅匹配完整双相机版安装包，验证签名和版本；预览版在发布页查看，支持本地 APK。")
+else UpdateAboutCopy("公开核心版","检查正式更新","仅匹配公开核心版安装包，验证签名和版本；预览版在发布页查看，支持本地 APK。")

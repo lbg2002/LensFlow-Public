@@ -24,6 +24,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Semaphore
@@ -90,7 +93,12 @@ internal object LensBitmaps {
     }
     if(bmp!=null) Image(bmp!!.asImageBitmap(),photo.name,modifier,contentScale=if(fit)ContentScale.Fit else ContentScale.Crop)
     else if(photo.demoArt!=null) DemoLandscape(photo.demoArt,modifier)
-    else Box(modifier.background(Color(0xff283031)),contentAlignment=Alignment.Center){Text(if(photo.members.any{it.format==Format.RAW})"RAW" else "无预览",color=Color.White.copy(alpha=.76f),fontSize=12.sp)}
+    else Box(modifier.background(Color(0xff283031)),contentAlignment=Alignment.Center){
+        Column(Modifier.padding(6.dp),horizontalAlignment=Alignment.CenterHorizontally){
+            Text(if(photo.members.any{it.format==Format.RAW})"RAW · 无预览" else "无预览",color=Color.White.copy(alpha=.72f),fontSize=11.sp,textAlign=TextAlign.Center,maxLines=1,overflow=TextOverflow.Ellipsis)
+            Text(photo.name,color=Color.White,fontSize=11.sp,textAlign=TextAlign.Center,maxLines=2,overflow=TextOverflow.Ellipsis)
+        }
+    }
 }
 
 /** Procedural illustrations only used for explicitly identified demo assets; no bitmaps or network. */

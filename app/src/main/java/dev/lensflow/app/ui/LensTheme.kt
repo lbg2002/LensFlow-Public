@@ -18,21 +18,26 @@ import androidx.compose.ui.unit.*
 internal data class Ink(val bg:Color,val panel:Color,val glass:Color,val fg:Color,val sub:Color,val line:Color,val accent:Color,val onAccent:Color,val danger:Color,val safe:Color,val dark:Boolean,val saver:Boolean)
 internal val LocalInk=staticCompositionLocalOf<Ink>{error("LensFlow theme required")}
 internal val I:Ink @Composable get()=LocalInk.current
-internal fun palette(dark:Boolean,saver:Boolean)=if(dark) Ink(Color(0xff101516),Color(0xff1b2122),Color(0xff252c2d),Color(0xffedf0e9),Color(0xffbec5bf),Color(0xff3a4241),Color(0xffe6c58d),Color(0xff242013),Color(0xffffadae),Color(0xffa4d5b1),true,saver)
-else Ink(Color(0xfff1f1e9),Color(0xfffaf9f1),Color(0xffe7e7dd),Color(0xff19211e),Color(0xff535e58),Color(0xffc6cbc0),Color(0xff765a24),Color.White,Color(0xff9e2538),Color(0xff2c6744),false,saver)
+internal fun palette(dark:Boolean,saver:Boolean)=if(dark)
+    Ink(Color(0xff101117),Color(0xff1b1c25),Color(0xff282a35),Color(0xfff5f4f8),Color(0xffb4b6c3),Color(0xff41434f),Color(0xffc4b8fa),Color(0xff211938),Color(0xffffadae),Color(0xffa4d5b1),true,saver)
+else Ink(Color(0xfff5f5f8),Color.White,Color(0xffe9e8f2),Color(0xff171722),Color(0xff5d5d70),Color(0xffcccad8),Color(0xff665095),Color.White,Color(0xff9e2538),Color(0xff2c6744),false,saver)
 
+/** Glass only for floating controls. Static gradients avoid blur, framebuffer sampling and continuous animation. */
 @Composable internal fun Glass(modifier:Modifier=Modifier,radius:Int=26,content:@Composable ()->Unit){
-    val c=I;val shape=RoundedCornerShape(radius.dp)
-    val top=if(c.saver)c.glass else lerp(c.glass,c.fg,if(c.dark).055f else .014f)
-    val material=if(c.saver)Modifier.background(c.glass) else Modifier.background(Brush.verticalGradient(listOf(top,c.glass.copy(alpha=.97f))))
-    Box(modifier.clip(shape).then(material).border(1.dp,c.line.copy(alpha=.85f),shape)){content()}
+    val c=I; val shape=RoundedCornerShape(radius.dp)
+    val top=lerp(c.glass,c.fg,if(c.dark).075f else .03f)
+    val material=if(c.saver)Modifier.background(c.panel) else Modifier.background(Brush.verticalGradient(listOf(top.copy(alpha=.98f),c.glass.copy(alpha=.94f))))
+    Box(modifier.clip(shape).then(material).border(1.dp,Brush.verticalGradient(listOf(c.fg.copy(alpha=if(c.dark).26f else .32f),c.line.copy(alpha=.7f))),shape)){content()}
 }
-@Composable internal fun Micro(label:String,modifier:Modifier=Modifier){Text(label,modifier,color=I.sub,fontSize=10.sp,letterSpacing=1.55.sp,fontWeight=FontWeight.SemiBold)}
-@Composable internal fun Heading(label:String,modifier:Modifier=Modifier){Text(label,modifier,color=I.fg,fontSize=24.sp,lineHeight=29.sp,fontWeight=FontWeight.SemiBold)}
+@Composable internal fun SolidPanel(modifier:Modifier=Modifier,radius:Int=18,content:@Composable ()->Unit){
+    Box(modifier.clip(RoundedCornerShape(radius.dp)).background(I.panel)){content()}
+}
+@Composable internal fun Micro(label:String,modifier:Modifier=Modifier){Text(label,modifier,color=I.sub,fontSize=12.sp,letterSpacing=.15.sp,fontWeight=FontWeight.SemiBold)}
+@Composable internal fun Heading(label:String,modifier:Modifier=Modifier){Text(label,modifier,color=I.fg,fontSize=28.sp,lineHeight=34.sp,fontWeight=FontWeight.SemiBold)}
 @Composable internal fun Chip(label:String,selected:Boolean,click:()->Unit) {
     val c=I
     Box(Modifier.widthIn(min=48.dp).heightIn(min=48.dp).semantics{this.selected=selected}.clickable(role=Role.Button,onClick=click).padding(vertical=7.dp,horizontal=2.dp),contentAlignment=Alignment.Center) {
-        Text(label,Modifier.clip(RoundedCornerShape(30.dp)).background(if(selected)c.glass else Color.Transparent).padding(horizontal=12.dp,vertical=5.dp),color=if(selected)c.fg else c.sub,fontWeight=if(selected)FontWeight.Bold else FontWeight.Normal,fontSize=12.sp)
+        Text(label,Modifier.clip(RoundedCornerShape(30.dp)).background(if(selected)c.accent.copy(alpha=.16f) else Color.Transparent).padding(horizontal=12.dp,vertical=5.dp),color=if(selected)c.fg else c.sub,fontWeight=if(selected)FontWeight.Bold else FontWeight.Normal,fontSize=13.sp)
     }
 }
 @Composable internal fun Act(label:String,onClick:()->Unit,enabled:Boolean=true,primary:Boolean=false,danger:Boolean=false,modifier:Modifier=Modifier){
@@ -51,6 +56,7 @@ else Ink(Color(0xfff1f1e9),Color(0xfffaf9f1),Color(0xffe7e7dd),Color(0xff19211e)
         when(kind){
             "play"->line(7 to 3,20 to 12,7 to 21,7 to 3)
             "down"->line(5 to 9,12 to 16,19 to 9)
+            "more"->{circle(4,12,1);circle(12,12,1);circle(20,12,1)}
             "camera"->{box(2,6,20,14);circle(12,13,4);line(7 to 6,9 to 3,15 to 3,17 to 6)}
             "local"->{box(3,4,18,16);line(4 to 17,9 to 12,12 to 15,16 to 10,21 to 15);circle(8,9,1)}
             "settings"->{line(3 to 7,10 to 7);line(15 to 7,21 to 7);circle(12,7,3);line(3 to 17,7 to 17);line(12 to 17,21 to 17);circle(9,17,3)}
@@ -74,9 +80,9 @@ else Ink(Color(0xfff1f1e9),Color(0xfffaf9f1),Color(0xffe7e7dd),Color(0xff19211e)
 }
 @Composable internal fun IconAct(kind:String,label:String,click:()->Unit,modifier:Modifier=Modifier,selected:Boolean=false,caption:Boolean=false,enabled:Boolean=true){
     val c=I; val fg=when{!enabled->c.sub.copy(alpha=.6f);selected->c.accent;else->c.fg}
-    Column(modifier.clip(RoundedCornerShape(16.dp)).clickable(enabled=enabled,role=Role.Button,onClick=click)
+    Column(modifier.clip(RoundedCornerShape(16.dp)).background(if(selected&&caption)c.accent.copy(alpha=.15f) else Color.Transparent).clickable(enabled=enabled,role=Role.Button,onClick=click)
         .semantics(mergeDescendants=true){contentDescription=label;this.selected=selected}.widthIn(min=48.dp).heightIn(min=48.dp).padding(4.dp),verticalArrangement=Arrangement.Center,horizontalAlignment=Alignment.CenterHorizontally){
-        Glyph(kind,fg);if(caption)Text(label,color=fg,fontSize=10.sp,maxLines=1)
+        Glyph(kind,fg);if(caption)Text(label,color=fg,fontSize=11.sp,maxLines=1)
     }
 }
 
