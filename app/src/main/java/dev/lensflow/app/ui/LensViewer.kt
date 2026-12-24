@@ -1,0 +1,201 @@
+package dev.lensflow.app.ui
+
+import android.content.ContentResolver
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.BitmapRegionDecoder
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
+import android.media.ExifInterface
+import android.net.Uri
+import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.*
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlin.math.*
+
+private data class Look(val z:Float=1f,val x:Float=.5f,val y:Float=.5f)
+private data class Header(val w:Int,val h:Int,val exif:Int,val jpeg:Boolean){
+    val ow:Int get()=if(exif in 5..8)h else w
+    val oh:Int get()=if(exif in 5..8)w else h
+    fun orient():Matrix{
+        val W=w.toFloat();val H=h.toFloat()
+        val a=orientedPoint(W,H,exif,0f,0f);val b=orientedPoint(W,H,exif,W,0f);val c=orientedPoint(W,H,exif,0f,H)
+        val to=floatArrayOf(a.first,a.second,b.first,b.second,c.first,c.second)
+        return Matrix().apply{setPolyToPoly(floatArrayOf(0f,0f,W,0f,0f,H),0,to,0,3)}
+    }
+}
+private data class ViewMap(val scale:Float,val left:Float,val top:Float,val h:Header) {
+    val orientedRect get()=RectF(left,top,left+scale*h.ow,top+scale*h.oh)
+    fun matrix():Matrix=h.orient().apply{postScale(scale,scale);postTranslate(left,top)}
+}
+private fun viewMap(h:Header,size:IntSize,look:Look):ViewMap{
+    val w=size.width.coerceAtLeast(1).toFloat();val vh=size.height.coerceAtLeast(1).toFloat()
+    val s=min(w/h.ow,vh/h.oh)*look.z
+    fun pos(view:Float,img:Float,center:Float):Float=if(img<=view)(view-img)/2 else (view/2-center*img).coerceIn(view-img,0f)
+    return ViewMap(s,pos(w,h.ow*s,look.x),pos(vh,h.oh*s,look.y),h)
+}
+private suspend fun header(ctx:Context,uri:String):Header?=withContext(Dispatchers.IO) {
+    try {
+        val u=Uri.parse(uri)
+        val opts=BitmapFactory.Options().apply{inJustDecodeBounds=true}
+        LensInputs.stream(ctx,u)?.use { BitmapFactory.decodeStream(it,null,opts) }
+        if(opts.outWidth<=0 || opts.outHeight<=0 || opts.outWidth.toLong()*opts.outHeight>300_000_000L)return@withContext null
+        var exif=1
+        if(opts.outMimeType=="image/jpeg"){
+            LensInputs.descriptor(ctx,u)?.use{p->exif=ExifInterface(p.fileDescriptor).getAttributeInt(ExifInterface.TAG_ORIENTATION,1)}
+        }
+        Header(opts.outWidth,opts.outHeight,exif.coerceIn(1,8),opts.outMimeType=="image/jpeg")
+    } catch(_:Exception){null}
+}
+private data class Tile(val rect:Rect,val bitmap:Bitmap)
+private val tileSlots=Semaphore(2)
+@Suppress("DEPRECATION")
+private suspend fun tile(ctx:Context,uri:String,h:Header,v:ViewMap,s:IntSize):Tile?=withContext(Dispatchers.IO){
+    tileSlots.withPermit{
+        try{
+            val inverse=Matrix();if(!v.matrix().invert(inverse))return@withPermit null
+            val r=RectF(-8f,-8f,s.width+8f,s.height+8f);inverse.mapRect(r)
+            val rc=Rect(floor(r.left).toInt().coerceIn(0,h.w),floor(r.top).toInt().coerceIn(0,h.h),ceil(r.right).toInt().coerceIn(0,h.w),ceil(r.bottom).toInt().coerceIn(0,h.h))
+            if(rc.isEmpty)return@withPermit null
+            val sample=regionSample(rc.width(),rc.height(),v.scale)
+            LensInputs.descriptor(ctx,Uri.parse(uri))?.use { fd->
+                val d=BitmapRegionDecoder.newInstance(fd.fileDescriptor,false)?:return@use null
+                try{d.decodeRegion(rc,BitmapFactory.Options().apply{inSampleSize=sample;inPreferredConfig=Bitmap.Config.ARGB_8888})?.let{Tile(rc,it)}}finally{d.recycle()}
+            }
+        }catch(_:Exception){null}catch(_:OutOfMemoryError){null}
+    }
+}
+
+@Composable private fun Stage(p:LensPhoto,rev:Long,look:Look,move:(Look)->Unit,modifier:Modifier=Modifier,tap:()->Unit={},flick:(Int)->Unit={},up:()->Unit={}){
+    val ctx=LocalContext.current.applicationContext
+    val uri=p.detailUri?:p.previewUri
+    var size by remember{mutableStateOf(IntSize(1,1))}
+    val hi by produceState<Header?>(null,p.id,uri,rev){value=null;if(uri!=null)value=header(ctx,uri)}
+    val bitmap by produceState<Bitmap?>(null,p.id,uri,rev){
+        value=null
+        p.previewUri?.let{value=LensBitmaps.get(ctx,it,"$rev:"+p.id,384)}
+        if(uri!=null)LensBitmaps.get(ctx,uri,"$rev:"+p.id,1536)?.let{value=it}
+    }
+    val h=hi?:bitmap?.let{Header(it.width,it.height,1,false)}?:Header(720,480,1,false)
+    val map=viewMap(h,size,look)
+    val visible by produceState<Tile?>(null,p.id,uri,look,size,h,rev){
+        value=null
+        if(uri!=null&&hi!=null&&h.jpeg&&look.z>1.03f&&size.width>1) { delay(65);value=tile(ctx,uri,h,map,size) }
+    }
+    val currentLook by rememberUpdatedState(look);val setLook by rememberUpdatedState(move)
+    val tapped by rememberUpdatedState(tap);val swiped by rememberUpdatedState(flick);val info by rememberUpdatedState(up)
+    Box(modifier.background(Color(0xff0a0d0e)).onSizeChanged{size=it}
+        .semantics{contentDescription=p.name+"，"+p.previewLabel}
+        .pointerInput(p.id,h,size){
+            detectTapGestures(onTap={tapped()},onDoubleTap={pt->
+                val v=currentLook
+                if(v.z>1.01f)setLook(Look()) else {
+                    val r=viewMap(h,size,Look()).orientedRect
+                    val native=if(hi!=null)1f/viewMap(h,size,Look()).scale else 2f
+                    setLook(Look(native.coerceIn(1.1f,16f),((pt.x-r.left)/r.width()).coerceIn(0f,1f),((pt.y-r.top)/r.height()).coerceIn(0f,1f)))
+                }
+            })
+        }.pointerInput(p.id,h,size){
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed=false)
+                var v=currentLook;var dx=0f;var dy=0f;var multi=false
+                do{
+                    val e=awaitPointerEvent(); val pan=e.calculatePan(); val delta=e.calculateZoom()
+                    if(e.changes.count{it.pressed}>=2)multi=true
+                    if(multi || v.z>1.01f) {
+                        val old=viewMap(h,size,v);val z=(v.z*delta).coerceIn(1f,16f)
+                        val centroid=e.calculateCentroid(useCurrent=true)
+                        if(centroid.x.isFinite()&&centroid.y.isFinite() && (pan.x!=0f ||pan.y!=0f||delta!=1f)){
+                            val x=(centroid.x-pan.x-old.left)/(h.ow*old.scale)
+                            val y=(centroid.y-pan.y-old.top)/(h.oh*old.scale)
+                            val next=viewMap(h,size,Look(z,.5f,.5f))
+                            fun center(f:Float,c:Float,extent:Float,screen:Int)=if(extent<=screen).5f else (f+(screen*.5f-c)/extent).coerceIn(screen/(2*extent),1f-screen/(2*extent))
+                            v=if(z<=1.01f)Look() else Look(z,center(x,centroid.x,h.ow*next.scale,size.width),center(y,centroid.y,h.oh*next.scale,size.height))
+                            setLook(v);e.changes.forEach{it.consume()}
+                        }
+                    }else{dx+=pan.x;dy+=pan.y;if(abs(dx)>viewConfiguration.touchSlop||abs(dy)>viewConfiguration.touchSlop)e.changes.forEach{it.consume()}}
+                }while(e.changes.any{it.pressed})
+                if(!multi&&v.z<=1.01f){val t=62.dp.toPx();if(abs(dx)>t && abs(dx)>abs(dy)*1.3f)swiped(if(dx<0)1 else -1) else if(dy < -t && abs(dy)>abs(dx)*1.4f)info()}
+            }
+        }){
+        if(bitmap!=null){
+            Canvas(Modifier.fillMaxSize()){drawIntoCanvas { can->
+                val n=can.nativeCanvas;val paint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                bitmap?.let{n.drawBitmap(it,null,map.orientedRect,paint)}
+                visible?.let{t->val save=n.save();n.concat(map.matrix());n.drawBitmap(t.bitmap,null,RectF(t.rect),paint);n.restoreToCount(save)}
+            }}
+        }else if(p.demoArt!=null){
+            Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){DemoLandscape(p.demoArt,Modifier.fillMaxWidth().aspectRatio(1.5f).graphicsLayer{scaleX=look.z;scaleY=look.z;translationX=(.5f-look.x)*size.width*look.z;translationY=(.5f-look.y)*size.height*look.z})}
+        }else Text(if(uri==null)"暂无可用预览" else "正在读取或暂无可解码预览",Modifier.align(Alignment.Center),color=Color.LightGray,fontSize=14.sp)
+    }
+}
+
+@Composable internal fun PhotoViewer(p:LensPhoto,rev:Long,camera:Boolean,canDetail:Boolean,back:()->Unit,shift:(Int)->Unit,info:()->Unit,action:(String)->Unit,canPlay:Boolean=true){
+    var shown by remember{mutableStateOf(true)}
+    var look by remember(p.id,rev){mutableStateOf(Look())}
+    CompositionLocalProvider(LocalInk provides palette(true,I.saver)){
+        Box(Modifier.fillMaxSize()){
+            if(p.isVideo) Column(Modifier.fillMaxSize().background(Color(0xff0a0d0e)).padding(20.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
+                Glyph("play",I.accent,Modifier.size(44.dp))
+                Spacer(Modifier.height(12.dp));Text(p.name,color=I.fg,fontSize=16.sp,maxLines=2)
+                Text(SizeText(p.members.firstOrNull{it.format==Format.VIDEO}?.bytes),Modifier.padding(8.dp),color=I.sub)
+                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    if(canPlay)videoActions(p).forEach{proxy->Act(if(proxy)"播放代理" else "播放原片",{action(if(proxy)"proxy" else "play")},primary=proxy||!p.proxyAvailable)} else Act("保存后到本地播放",{action("download")},primary=true)
+                }
+            }else Stage(p,rev,look,{look=it},Modifier.fillMaxSize(),{shown=!shown},shift,info)
+            if(shown){
+                Glass(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(8.dp),18){Row(verticalAlignment=Alignment.CenterVertically){
+                    IconAct("back","返回",back);Column(Modifier.weight(1f)){Text(p.name,color=I.fg,fontSize=15.sp);Text(p.previewLabel,color=I.sub,fontSize=11.sp)};IconAct("info","文件信息",info)
+                }}
+                Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(8.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                    Glass(radius=22){Row(verticalAlignment=Alignment.CenterVertically){IconAct("back","上一张",{shift(-1)});if(!p.isVideo)Chip(if(look.z>1.01f)"适屏" else "放大",false){look=if(look.z>1.01f)Look() else Look(2f)};IconAct("next","下一张",{shift(1)})}}
+                    if(canDetail)Act("读取高清 JPEG",{action("detail")})
+                    Spacer(Modifier.height(4.dp));Glass(radius=28){Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal=8.dp)){
+                        if(camera)IconAct("download","下载",{action("download")},caption=true);IconAct("heart","收藏",{action("favorite")},selected=p.favorite,caption=true);IconAct("share","分享",{action("share")},caption=true);IconAct("delete","删除",{action("delete")},caption=true,enabled=!camera||p.members.any{it.deleteAllowed})
+                    }}
+                }
+            }
+        }
+    }
+}
+@Composable internal fun ComparePage(ps:List<LensPhoto>,rev:Long,back:()->Unit){
+    var linked by remember{mutableStateOf(true)}
+    var a by remember(ps.map{it.id}){mutableStateOf(Look())}; var b by remember(ps.map{it.id}){mutableStateOf(Look())}
+    Column(Modifier.fillMaxSize().background(Color(0xff0a0d0e))){
+        CompositionLocalProvider(LocalInk provides palette(true,I.saver)){
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){IconAct("back","返回",back);Text("二图对比",Modifier.weight(1f),color=I.fg);Chip(if(linked)"联动" else "独立",linked){linked=!linked;if(linked)b=a};Chip("复位",false){a=Look();b=Look()}}
+            if(ps.size==2)BoxWithConstraints(Modifier.fillMaxSize()){
+                val pane:@Composable (Int,Modifier)->Unit={index,mod->
+                    val p=ps[index]
+                    Box(mod){Stage(p,rev,if(index==0)a else b,{pos->if(index==0||linked)a=pos;if(index==1||linked)b=pos},Modifier.fillMaxSize())
+                        Text(p.name+" · "+p.previewLabel,Modifier.align(Alignment.BottomStart).background(Color.Black.copy(alpha=.68f)).padding(5.dp),fontSize=11.sp,color=Color.White)}
+                }
+                if(maxWidth>maxHeight) Row{pane(0,Modifier.weight(1f).fillMaxHeight());pane(1,Modifier.weight(1f).fillMaxHeight())}
+                else Column{pane(0,Modifier.weight(1f).fillMaxWidth());pane(1,Modifier.weight(1f).fillMaxWidth())}
+            }
+        }
+    }
+}
+

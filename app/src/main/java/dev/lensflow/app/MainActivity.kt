@@ -1,0 +1,37 @@
+package dev.lensflow.app
+
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import dev.lensflow.app.ui.LensFlowApp
+
+class MainActivity:ComponentActivity(){
+    private lateinit var ctl:LensController
+    private val pick=registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){ uris-> if(::ctl.isInitialized) ctl.importUris(uris) }
+    private val aceTree=registerForActivityResult(object:ActivityResultContracts.OpenDocumentTree(){
+        override fun createIntent(context:android.content.Context,input:Uri?)=
+            super.createIntent(context,input).apply { addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);flags=flags and android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION.inv() }
+    }){ uri:Uri?->if(::ctl.isInitialized)ctl.onAceDirectoryPicked(uri)}
+    private val tree=registerForActivityResult(ActivityResultContracts.OpenDocumentTree()){ uri:Uri?->if(uri!=null&&::ctl.isInitialized)ctl.chooseTree(uri)}
+    private var permissionResult:((Boolean)->Unit)?=null
+    private val lan=registerForActivityResult(ActivityResultContracts.RequestPermission()){permissionResult?.invoke(it);permissionResult=null}
+    fun requestLan(permission:String,result:(Boolean)->Unit){permissionResult=result;lan.launch(permission)}
+    private val updates=registerForActivityResult(ActivityResultContracts.OpenDocument()){u:Uri?->if(u!=null && ::ctl.isInitialized)ctl.inspectUpdate(u)}
+    fun pickUpdate(){updates.launch(arrayOf("application/vnd.android.package-archive"))}
+    private val trashResult=registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()){ if(::ctl.isInitialized)ctl.reloadLocal() }
+    fun trash(uris:List<Uri>){if(uris.isNotEmpty()){val pending=android.provider.MediaStore.createTrashRequest(contentResolver,uris,true)
+        trashResult.launch(androidx.activity.result.IntentSenderRequest.Builder(pending.intentSender).build())}}
+    override fun onCreate(savedInstanceState:Bundle?){
+        super.onCreate(savedInstanceState);enableEdgeToEdge()
+        ctl=LensController(this,{pick.launch(arrayOf("image/*","application/octet-stream"))},{tree.launch(null)},{aceTree.launch(null)})
+        setContent{ LensFlowApp(ctl.state,ctl::dispatch) }
+        ctl.start()
+    }
+    override fun onResume(){super.onResume();if(::ctl.isInitialized)ctl.reloadLocal()}
+    override fun onPause(){if(::ctl.isInitialized)ctl.cancelPendingShare();super.onPause()}
+    override fun onStop(){if(::ctl.isInitialized)ctl.pauseForeground();super.onStop()}
+    override fun onDestroy(){if(::ctl.isInitialized)ctl.close();super.onDestroy()}
+}

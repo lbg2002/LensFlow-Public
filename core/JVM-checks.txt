@@ -1,0 +1,33 @@
+PASS LOCAL-REVIEW-01 old async trash verification never inherits later approval
+PASS LOCAL-REVIEW-02 expiry, reentry, object change, dismissal, background fail closed
+PASS BOOK-03 provider committed, journal completion fails: no second publication
+PASS BOOK-04 Activity recreation shares the still-live transaction owner
+PASS PAIR-01 explicit exposure maps to independent physical members
+PASS PAIR-02 same stems without independent capture metadata are separate
+PASS PAIR-03 ambiguous 1:2 must not merge
+PASS PAIR-04 directory, card and revision boundaries
+PASS PAIR-05 calibrated fine time, no cross-id guessing
+PASS CAT-01 10k page commits, interrupted generation retains unseen
+PASS TX-01 same bytes without independently known source hash not a verified backup
+PASS TX-02 independent source digest proof
+PASS TX-03 unknown size, reliable boundary only
+PASS TX-04 short, excess, mismatching receipt
+PASS TX-05 bounded quota, >2GiB metadata not allocated
+PASS TX-06 wrong source hash or changed bytes on destination
+PASS TX-07 exception on write-close; source revision changed midstream
+PASS TX-08 commit uncertainty never cleans or republishes
+PASS TX-09 user cancellation discards only stage
+PASS DEL-01 single JPEG removes no paired RAW, token not reusable
+PASS DEL-02 reject warning dismissal, widened scope, stale identity
+PASS DEL-03 protected, unknown, non-image, downloading, duplicate, empty scope
+PASS DEL-04 partial/unknown outcome stops batch; no automatic retries
+PASS DEL-05 expiry, card change, busy after review
+PASS CACHE-01 leases protect active bytes, prevent eviction/twice-release
+PASS QUEUE-01 bounded, deduplicated, promotes focus, no second active
+PASS IMG-01 EXIF eight transforms and bounds
+PASS CAT-02 stable 10k paging, filter-bound cursors, unknown dates last
+PASS CAT-03 member-specific saved/favorite/filename filters
+PASS BK-01 independent, local-only and stale ownership states
+PASS BOOK-01 durable enqueue idempotency, identity-scoped start, process death reconciliation
+PASS BOOK-02 receiving one terminal outcome; queue bounded; bad record not swallowed
+PASS: 32 synthetic JVM checks; no camera, Android, or third-party apps used.

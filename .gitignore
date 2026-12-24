@@ -1,0 +1,32 @@
+.gradle/
+**/build/
+local.properties
+*.jks
+*.keystore
+.cache/
+*.apk
+.kotlin/
+.idea/
+
+__pycache__/
+*.pyc
+
+# Keep vendor packages and developer credentials outside the project
+**/vendor-local/
+**/sdk-local/
+*.aar
+*.so
+*.zip
+.env
+.env.*
+credentials.properties
+secrets.properties
+*.key
+*.p12
+*.pfx
+
+# local proprietary adapter trees (must stay outside repository)
+**/ace-vendor-local/
+**/LensFlow-Private-Adapters-*/
+**/canon-private/
+**/private-adapters/

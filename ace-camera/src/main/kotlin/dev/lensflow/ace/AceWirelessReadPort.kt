@@ -1,0 +1,96 @@
+package dev.lensflow.ace
+
+import dev.lensflow.core.*
+import java.io.*
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
+/** App-owned contract, NOT the vendor SDK. A licensed implementation must supply the authenticated,
+ * exact first-generation Ace Pro Wi-Fi session, no cellular fallback and no automatic reconnection.
+ * The SAF-only build intentionally has no factory or default transport capable of creating one. */
+interface AuthorizedAceWifi : Closeable {
+    /** Throw on link loss, model mismatch, camera authorization denial, recording or media swap.
+     * Must represent this connection generation only, never automatically retarget another camera. */
+    /** Vendor disconnect/card-change callback. Register after authorization; null unregisters.
+     * Callback must also fire if loss happened immediately before registration. */
+    fun setOnLost(listener:(()->Unit)?){}
+    fun requireCurrentSession()
+    fun list(start:Int,limit:Int):WirelessListing
+    /** Null only for positively absent; throw on network/authorization error. */
+    fun lookup(relativePath:String):WirelessObject?
+    /** No HTTP redirect/fallback, no re-encoding, no LRV fallback, no full buffering. */
+    fun openOriginal(relativePath:String):InputStream
+    /** Must unblock any current blocking vendor download, including a still-opening stream. */
+    fun cancelRead()
+}
+data class WirelessListing(val files:List<WirelessObject>,val total:Int)
+data class WirelessObject(val relativePath:String,val bytes:Long?=null,val lastModifiedMs:Long?=null)
+data class AceWirelessPage(val items:List<Asset>,val more:Boolean,val capped:Boolean)
+
+private fun supportedRelative(path:String):Boolean {
+    if(path.isEmpty() || path.length>2048 || path.startsWith("//"))return false
+    val p=path.removePrefix("/")
+    return p.split('/').all { segment -> segment.isNotEmpty() && segment!="." && segment!=".." &&
+        segment.length<=255 && segment.all { it in 'a'..'z'||it in 'A'..'Z'||it in '0'..'9'||it in " _-." } }
+}
+class AceWirelessReadPort(private val link:AuthorizedAceWifi):SourcePort,Closeable {
+    val epoch=Epoch("ace-pro-wifi",UUID.randomUUID().toString(),UUID.randomUUID().toString())
+    private data class Entry(val meta:WirelessObject,val asset:Asset)
+    private val known=ConcurrentHashMap<String,Entry>()
+    private val closed=AtomicBoolean();private val transfer=AtomicReference<AtomicBoolean?>()
+    private val reading=AtomicReference<InputStream?>()
+    private val invalid=AtomicBoolean();private var offset=0;private var total:Int?=null;private var done=false
+    private val ceiling=20000
+    private fun active(){if(invalid.get() || closed.get() || Thread.currentThread().isInterrupted) throw InterruptedIOException("Session closed");link.requireCurrentSession()}
+    @Synchronized fun nextPage(limit:Int=36):AceWirelessPage {
+        require(limit in 1..128);active()
+        if(done)return AceWirelessPage(emptyList(),false,total?.let{it>ceiling}==true)
+        val take=minOf(limit,ceiling-offset)
+        val page=link.list(offset,take)
+        if(page.total<0 || (total!=null && total!=page.total) || page.files.size>take ||
+            page.files.size>page.total.toLong()-offset || (page.files.isEmpty() && offset<page.total))
+            {invalid.set(true);throw IOException("The camera catalog changed; start a new session")}
+        active();total=page.total;offset+=page.files.size
+        val assets=buildList {
+            for (m in page.files) {
+                if(!supportedRelative(m.relativePath) || (m.bytes!=null && m.bytes<0))continue
+                val name=m.relativePath.substringAfterLast('/')
+                val kind=mediaKind(name)?:continue
+                val parent=m.relativePath.substringBeforeLast('/',"")
+                val a=Asset(Ref(epoch,"sdk-wifi",parent,m.relativePath),name,kind,"sdk:${m.bytes}:${m.lastModifiedMs}",m.bytes)
+                if(known.putIfAbsent(m.relativePath,Entry(m,a))!=null){invalid.set(true);throw IOException("Camera listing repeated a file; refresh")}
+                add(a)
+            }
+        }
+        done=offset>=page.total || offset>=ceiling
+        return AceWirelessPage(assets,!done,done && page.total>ceiling)
+    }
+    private fun entry(r:Ref)=known[r.locator]?.takeIf{it.asset.ref==r}
+    override fun stat(ref:Ref):Asset? {
+        active();val e=entry(ref)?:return null
+        return if(link.lookup(e.meta.relativePath)==e.meta) e.asset else null
+    }
+    override fun copyOriginal(ref:Ref,out:OutputStream):ReadReceipt {
+        val token=AtomicBoolean()
+        if(!transfer.compareAndSet(null,token))throw IOException("Another transfer is active")
+        try {
+            val e=entry(ref)?:throw FileNotFoundException("Not a selected original")
+            if(stat(ref)==null)throw IOException("Original changed")
+            fun openCheck(){if(invalid.get()||closed.get()||token.get()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Transfer cancelled")}
+            openCheck()
+            val n=link.openOriginal(e.meta.relativePath).use { input ->
+                reading.set(input);try{copyBounded(input,out,e.meta.bytes,::openCheck)}finally{reading.compareAndSet(input,null)}
+            }
+            openCheck();if(stat(ref)==null)throw IOException("Original changed during transfer");openCheck()
+            return ReadReceipt(n,true)
+        } finally {transfer.compareAndSet(token,null)}
+    }
+    fun setOnLost(listener:(()->Unit)?) {
+        if(closed.get()){listener?.invoke();return}
+        if(listener==null)link.setOnLost(null) else link.setOnLost{if(invalid.compareAndSet(false,true))listener()}
+    }
+    fun cancelRead(){transfer.get()?.let {it.set(true);link.cancelRead();runCatching{reading.get()?.close()}}}
+    override fun close(){if(closed.compareAndSet(false,true)){try{runCatching{link.setOnLost(null)};cancelRead()}finally{try{link.close()}finally{known.clear()}}}}
+}

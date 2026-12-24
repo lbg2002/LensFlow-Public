@@ -1,0 +1,6 @@
+LensFlow public runtime dependency notices
+
+Runtime dependency versions and declared license names: NOTICE.md.
+Copyright and ownership remain with the upstream authors and contributors, including the Android Open Source Project / AndroidX, JetBrains, Google Guava and Kotlin coroutines contributors. The actual runtime dependency POMs declare Apache License 2.0, and the included license text applies to those dependencies, not to LensFlow original code.
+
+No separate META-INF LICENSE, NOTICE, COPYING or DEPENDENCIES text was found in the resolved public runtime artifacts (including nested classes.jar of AARs) or the public APK. The Gradle Wrapper embedded original LICENSE is in gradle-wrapper-LICENSE.txt.

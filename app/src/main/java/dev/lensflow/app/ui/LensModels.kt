@@ -1,0 +1,182 @@
+package dev.lensflow.app.ui
+
+/** Presentation contracts. IDs are opaque; display names are NEVER used to locate files. */
+enum class CameraFamily(val title:String) { CANON_R50("EOS R50"), INSTA_ACE_PRO("Insta360 Ace Pro") }
+enum class Source { CAMERA, LOCAL }
+enum class ThemeChoice { SYSTEM, LIGHT, DARK }
+enum class GlassChoice { AUTO, PREMIUM, BALANCED, SAVER }
+enum class Tab { CAMERA, LOCAL, SETTINGS }
+enum class Filter { ALL, PHOTOS, VIDEOS, RAW, JPEG, SAVED, UNSAVED, STARS, IMPORTS, RESULTS, DOWNLOADS }
+enum class LocalOrigin { CAMERA_DOWNLOAD, IMPORT, DERIVATIVE, UNKNOWN }
+enum class Format { JPEG, RAW, OTHER, VIDEO }
+data class LensMember(
+    val id:String, val name:String, val format:Format = Format.JPEG,
+    val bytes:Long? = null, val saved:Boolean = false, val verifiedBackup:Boolean = false,
+    val protected:Boolean? = null, val readable:Boolean = true, val deleteAllowed:Boolean = false
+)
+data class LensPhoto(
+    val id:String, val name:String, val members:List<LensMember>, val date:String = "日期未知",
+    val previewUri:String? = null, val detailUri:String? = null, val previewLabel:String = "无预览",
+    val favorite:Boolean = false, val info:List<Pair<String,String>> = emptyList(),
+    val demoArt:Int? = null, val pixelWidth:Int? = null, val pixelHeight:Int? = null, val origin:LocalOrigin = LocalOrigin.UNKNOWN, val proxyAvailable:Boolean = false
+)
+data class LensConnection(
+    val name:String = "EOS R50", val status:String = "未连接", val online:Boolean = false,
+    val busy:Boolean = false, val demo:Boolean = false, val detail:String = "",
+    val wifiEnabled:Boolean = false, val usbEnabled:Boolean = false, val wifiAlbumEnabled:Boolean = false
+)
+data class LensTransfer(
+    val id:String, val title:String, val status:String, val bytes:Long = 0, val total:Long? = null,
+    val rate:String? = null, val eta:String? = null, val canCancel:Boolean = false, val canRetry:Boolean = false
+)
+data class LensSettings(
+    val theme:ThemeChoice = ThemeChoice.SYSTEM, val glass:GlassChoice = GlassChoice.AUTO,
+    val columns:Int = 3, val preset:String = "", val presets:List<String> = emptyList(),
+    val destination:String = "Pictures/LensFlow", val shareTarget:String? = null, val lastCameraAddress:String? = null, val promptByApp:Map<String,String> = emptyMap()
+)
+data class ShareApp(val id:String,val title:String)
+data class DeleteReview(
+    val token:String, val source:Source, val items:List<LensMember>, val label:String,
+    val allowed:Boolean, val reason:String = ""
+)
+data class LensPlayback(val uri:String,val name:String,val proxy:Boolean)
+data class LensScreenState(
+    val camera:List<LensPhoto> = emptyList(), val local:List<LensPhoto> = emptyList(),
+    val connection:LensConnection = LensConnection(), val transfers:List<LensTransfer> = emptyList(),
+    val settings:LensSettings = LensSettings(), val deleteReview:DeleteReview? = null,
+    val shareApps:List<ShareApp> = emptyList(), val status:String? = null,
+    val cameraRevision:Long = 0, val localRevision:Long = 0, val cacheStatus:String? = null, val localLoading:Boolean = false, val demoAvailable:Boolean = false,
+    val cameraFamily:CameraFamily = CameraFamily.CANON_R50, val aceHasMore:Boolean = false, val aceFolderLabel:String? = null, val playback:LensPlayback? = null, val aceSdkAvailable:Boolean = false
+)
+sealed interface LensAction {
+    data class ChooseCamera(val family:CameraFamily):LensAction
+    object PickAceDirectory:LensAction
+    object ConnectAceWifi:LensAction
+    object MoreAce:LensAction
+    data class PlayLocalVideo(val source:Source,val photoId:String,val preferProxy:Boolean):LensAction
+    object ClosePlayback:LensAction
+    data class Connect(val method:String,val address:String?=null):LensAction // WIFI / USB / DEMO
+    object Disconnect:LensAction
+    data class LoadInfo(val source:Source,val photoId:String):LensAction
+    data class RequestDetail(val photoId:String):LensAction
+    data class Thumbnail(val photoId:String):LensAction
+    object Refresh:LensAction
+    object ImportLocal:LensAction
+    data class Open(val source:Source,val photoId:String):LensAction
+    data class SetTargetPrompt(val packageName:String,val prompt:String?):LensAction
+    data class LinkDerivative(val originalMemberId:String,val derivativeMemberId:String):LensAction
+    data class Favorite(val source:Source,val photoIds:List<String>,val value:Boolean):LensAction
+    data class Download(val memberIds:List<String>):LensAction
+    data class Share(val source:Source,val memberIds:List<String>,val appId:String?,val prompt:String?):LensAction
+    data class ReviewDelete(val source:Source,val memberIds:List<String>,val revision:Long):LensAction
+    data class ConfirmDelete(val token:String):LensAction
+    object DismissDelete:LensAction
+    data class TransferCommand(val id:String,val retry:Boolean):LensAction
+    data class Theme(val value:ThemeChoice):LensAction
+    data class Glass(val value:GlassChoice):LensAction
+    data class Columns(val value:Int):LensAction
+    data class PresetList(val values:List<String>,val default:String):LensAction
+    data class SetDefaultTarget(val id:String?):LensAction
+    object ChooseDirectory:LensAction
+    object ClearCache:LensAction
+    object CheckUpdate:LensAction
+    object ClearStatus:LensAction
+}
+
+/** Pure helpers used by UI and JVM tests. Dangerous actions only accept live members and a current review. */
+fun List<LensPhoto>.filterPhotos(filter:Filter,query:String,reverse:Boolean):List<LensPhoto> {
+    val q=query.trim()
+    val hits=mapNotNull { shot ->
+        if ((filter==Filter.STARS && !shot.favorite) ||
+            (filter==Filter.IMPORTS && shot.origin!=LocalOrigin.IMPORT) ||
+            (filter==Filter.RESULTS && shot.origin!=LocalOrigin.DERIVATIVE) ||
+            (filter==Filter.DOWNLOADS && shot.origin!=LocalOrigin.CAMERA_DOWNLOAD)) return@mapNotNull null
+        val byQuery=if(q.isEmpty())shot.members else {
+            val matched=shot.members.filter{it.name.contains(q,true)}
+            if(matched.isNotEmpty()) matched else if(shot.name.contains(q,true)) shot.members else emptyList()
+        }
+        val visible=byQuery.filter{ member -> when(filter){
+            Filter.PHOTOS -> member.format==Format.JPEG || member.format==Format.RAW
+            Filter.VIDEOS -> member.format==Format.VIDEO
+            Filter.RAW -> member.format==Format.RAW
+            Filter.JPEG -> member.format==Format.JPEG
+            Filter.UNSAVED -> !member.saved
+            Filter.SAVED -> member.saved
+            else -> true
+        }}
+        if(visible.isEmpty()) null else if(visible.size==shot.members.size) shot else shot.copy(members=visible)
+    }
+    return if(reverse) hits.asReversed() else hits
+}
+fun selectedMembers(photos:List<LensPhoto>,ids:Set<String>):List<LensMember> =
+    photos.filter { it.id in ids }.flatMap { it.members }.distinctBy { it.id }
+fun DeleteReview.canSubmit(selected:Set<String>,acknowledged:Boolean):Boolean =
+    allowed && token.isNotBlank() && items.isNotEmpty() && items.size==selected.size && items.map { it.id }.toSet()==selected &&
+    items.all { it.deleteAllowed } &&
+    (source==Source.LOCAL || items.all { it.protected==false }) &&
+    (source==Source.LOCAL || items.all { it.verifiedBackup } || acknowledged)
+
+
+/** Submitting consumes the review; hiding the UI must NOT revoke its in-flight controller generation. */
+internal fun deleteSheetCloseSignal(isDelete:Boolean,afterSubmission:Boolean):LensAction?=
+    if(isDelete && !afterSubmission)LensAction.DismissDelete else null
+
+
+/** Freeze the physical file set at the moment of selection; asynchronously arriving peers are not implicitly selected. */
+internal fun snapshotMembers(previous:Map<String,Set<String>>,visible:List<LensPhoto>,ids:Set<String>):Map<String,Set<String>> =
+    visible.asSequence().filter{it.id in ids}.mapNotNull{p->
+        val now=p.members.map{it.id}.toSet()
+        val picked=previous[p.id]?.intersect(now)?:now
+        if(picked.isEmpty()) null else p.id to picked
+    }.toMap()
+
+/** Source EXIF coordinates use edges (0..width/height), preserving all eight rotations/reflections. */
+internal fun orientedPoint(w:Float,h:Float,exif:Int,x:Float,y:Float):Pair<Float,Float> = when(exif){
+    2 -> (w-x) to y; 3 -> (w-x) to (h-y); 4 -> x to (h-y); 5 -> y to x
+    6 -> (h-y) to x; 7 -> (h-y) to (w-x); 8 -> y to (w-x); else -> x to y
+}
+internal fun regionSample(width:Int,height:Int,scale:Float):Int{
+    require(width>0 && height>0 && scale.isFinite() && scale>0)
+    var sample=1
+    while(sample<32768 && (sample*2*scale<=1f || ((width.toLong()+sample-1)/sample)*((height.toLong()+sample-1)/sample)>2_500_000L))sample*=2
+    return sample
+}
+
+
+/** Availability is scoped to the selected source. A SAF tree is not a live Wi-Fi camera. */
+internal fun LensScreenState.sourceReadable():Boolean = when(cameraFamily) {
+    CameraFamily.CANON_R50 -> connection.online
+    CameraFamily.INSTA_ACE_PRO -> aceFolderLabel != null || aceWireless()
+}
+internal val LensPhoto.isVideo get() = members.any { it.format==Format.VIDEO }
+internal fun LensScreenState.switchNeedsConfirmation() = connection.online || connection.busy || (cameraFamily==CameraFamily.INSTA_ACE_PRO && aceFolderLabel!=null) || transfers.any { it.canCancel }
+internal fun videoActions(p:LensPhoto) = if (!p.isVideo || p.members.none { it.format==Format.VIDEO && it.readable }) emptyList() else if(p.proxyAvailable)listOf(true,false) else listOf(false)
+
+/** Original videos are never sent to the photo decoder. Gallery cells show a bounded-cost glyph. */
+internal fun LensScreenState.mayRequestImage(source:Source, photo:LensPhoto):Boolean =
+    source==Source.CAMERA && sourceReadable() && !connection.demo && !photo.isVideo
+
+internal fun LensPhoto.videoBadge():String {
+    val member=members.firstOrNull{it.format==Format.VIDEO} ?: return ""
+    val suffix=member.name.substringAfterLast('.', "").uppercase(java.util.Locale.ROOT)
+    val kind=if (suffix in setOf("MP4","MOV")) suffix else "视频"
+    return if(proxyAvailable)"$kind · LRV" else kind
+}
+
+internal fun LensScreenState.aceWireless():Boolean =
+    cameraFamily==CameraFamily.INSTA_ACE_PRO && aceSdkAvailable && connection.online && aceFolderLabel==null && !connection.demo
+internal fun LensScreenState.aceSourceStatus():String = when {
+    connection.busy -> "读取中"
+    aceFolderLabel!=null -> "素材文件夹"
+    aceWireless() -> "无线已连接"
+    else -> "选择来源"
+}
+internal fun LensScreenState.canPlayVideo(source:Source):Boolean =
+    source==Source.LOCAL || (cameraFamily==CameraFamily.INSTA_ACE_PRO && aceFolderLabel!=null)
+internal fun LensScreenState.shareNeedsLocalVideo(source:Source,members:List<LensMember>):Boolean =
+    source==Source.CAMERA && cameraFamily==CameraFamily.INSTA_ACE_PRO && aceFolderLabel==null && members.any{it.format==Format.VIDEO}
+
+/** The disclosure is per attempt: never persist acceptance, and reject a stale confirm. */
+internal fun LensScreenState.aceMayConnectWifi():Boolean =
+    cameraFamily==CameraFamily.INSTA_ACE_PRO && aceSdkAvailable && !connection.online &&
+        !connection.busy && aceFolderLabel==null && !connection.demo
