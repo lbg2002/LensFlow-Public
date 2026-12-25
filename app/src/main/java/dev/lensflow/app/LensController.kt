@@ -326,7 +326,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         }
         val rows=book.all();val awaiting=rows.filter{it.state in setOf(dev.lensflow.core.JobState.QUEUED,dev.lensflow.core.JobState.NEEDS_RECONCILE)}.takeLast(50)
         val recentBatch=rows.filter{it.state==dev.lensflow.core.JobState.DONE&&it.batchId!=null}.maxByOrNull{it.completedAtMs?:0L}?.batchId
-        val recent=recentBatch?.let{bid->rows.filter{it.batchId==bid&&it.state==dev.lensflow.core.JobState.DONE}.mapNotNull{publisher.publishedFor(it.id)?.id}.toSet().takeIf{it.isNotEmpty()}?.let{LensSavedBatch(bid.toString(),it,it.size)}}
+        val recent=recentBatch?.let{bid->rows.filter{it.batchId==bid&&it.state==dev.lensflow.core.JobState.DONE}.mapNotNull{publisher.publishedFor(it.publishedReceiptId?:it.id)?.id}.toSet().takeIf{it.isNotEmpty()}?.let{LensSavedBatch(bid.toString(),it,it.size)}}
         ui{if(awaiting.isNotEmpty()||recent!=null)state=state.copy(lastSavedBatch=recent,transfers=awaiting.groupBy{it.batchId?:it.id}.map{(batch,items)->LensTransfer(batch.toString(),"上次传输 · ${items.size} 个文件",if(items.any{it.state==dev.lensflow.core.JobState.NEEDS_RECONCILE})"需核对是否已保存" else "未执行；重新连接并明确选择",0,null,canReconcile=items.any{it.state==dev.lensflow.core.JobState.NEEDS_RECONCILE})}+state.transfers)
 
         if(state.cameraFamily==CameraFamily.CANON_R50 && sessionGeneration.get()==0L && state.camera.isEmpty()){offlineCursor=offlinePage.nextPosition;offlineRevision=offlinePage.snapshotRevision;state=state.copy(camera=offline.map { p->p.copy(favorite=p.id in favorites()) },aceHasMore=offlineCursor!=null)}
@@ -711,7 +711,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
                     if(rec.state!=dev.lensflow.core.JobState.QUEUED){uncertain=true;error("存在未核对任务")}
                     book.start(rec.id,a);running=rec
                     val id=assetId(a);val previous=saved[id]?.let{known[it]};val matches=src !is AceDirectorySession && src !is AceWirelessReadPort && previous!=null && (src !is WifiAlbum || a.sourceSha256!=null) && sameDestination(previous,target,day(a.capturedAtMs)) && src.stat(a.ref)==a && verifyLocal(previous,::abort)
-                    if(matches){val p=requireNotNull(previous);book.record(rec.id,dev.lensflow.core.TransferResult.Saved(p.uri.toString(),p.bytes,p.sha256,dev.lensflow.core.Proof.LENGTH_AND_LOCAL_READBACK));running=null;finished.add(id);publishedIds.add(p.id);bytes+=p.bytes;continue}
+                    if(matches){val p=requireNotNull(previous);book.record(rec.id,dev.lensflow.core.TransferResult.Saved(p.uri.toString(),p.bytes,p.sha256,dev.lensflow.core.Proof.LENGTH_AND_LOCAL_READBACK),UUID.fromString(p.id));running=null;finished.add(id);publishedIds.add(p.id);bytes+=p.bytes;continue}
                     val p=if(src is AceDirectorySession || src is AceWirelessReadPort)publisher.publishCameraOriginal(a,src,mime(a),day(a.capturedAtMs),target,rec.id,::abort,{n->
                         val now=SystemClock.elapsedRealtime();if(now-reportAt>=180){reportAt=now;update("正在保存 "+a.name,bytes+n)}
                     },{update("本地回读校验 "+a.name,bytes+(a.bytes?:0))},wireless=src is AceWirelessReadPort)
@@ -720,7 +720,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
                         existing?:publisher.publishVerifiedCameraStage(a.name,mime(a),day(a.capturedAtMs),f,digest,a.sourceSha256,target,rec.id,::abort)
                     }
                     publishedBeforeLedger=true
-                    dev.lensflow.core.finishPublished { book.record(rec.id,dev.lensflow.core.TransferResult.Saved(p.uri.toString(),p.bytes,p.sha256,if(p.sourceVerified)dev.lensflow.core.Proof.SOURCE_MATCH else dev.lensflow.core.Proof.LENGTH_AND_LOCAL_READBACK)) };running=null;publishedBeforeLedger=false
+                    dev.lensflow.core.finishPublished { book.record(rec.id,dev.lensflow.core.TransferResult.Saved(p.uri.toString(),p.bytes,p.sha256,if(p.sourceVerified)dev.lensflow.core.Proof.SOURCE_MATCH else dev.lensflow.core.Proof.LENGTH_AND_LOCAL_READBACK),UUID.fromString(p.id)) };running=null;publishedBeforeLedger=false
                     if(valid(g))saved[id]=p.id
                     rememberSaved(a,p)
                     finished.add(id);publishedIds.add(p.id);bytes+=p.bytes;update("已保存 ${finished.size}/${batch.size}",bytes)
@@ -806,7 +806,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
                             }.also {prepared->
                                 if(src.stat(asst.ref)!=asst){sh.discard(listOf(prepared));throw IOException("相机原件已变化")}
                             }
-                        }else withVerifiedStage(asst,requireNotNull(src),::abandoned,{}){f,_->sh.prepare(asst.name,mime(asst),f.length(),::abandoned){f.inputStream()}}
+                        }else withVerifiedStage(asst,requireNotNull(src),::abandoned,{}){f,digest->sh.prepare(asst.name,mime(asst),f.length(),::abandoned,expectedSha256=digest){f.inputStream()}}
                     }
                     photos.add(photo)
                     if(a.stripExifGps){

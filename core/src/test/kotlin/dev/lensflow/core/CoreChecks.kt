@@ -267,5 +267,15 @@ fun main(){
         }finally{dir.deleteRecursively()}
     }
     checks+=protocolChecks()
+    test("BOOK-05 reused existing publication receipt survives reopen") {
+        val dir=java.nio.file.Files.createTempDirectory("lensflow-alias-").toFile()
+        try {
+            val book=QueueBook(dir);val r=book.enqueue(jpg,"dest")
+            val prior=java.util.UUID.randomUUID()
+            book.start(r.id,jpg)
+            book.record(r.id,TransferResult.Saved("content://fixture/photo",2,"0".repeat(64),Proof.LENGTH_AND_LOCAL_READBACK),prior)
+            check(QueueBook(dir).all().single().publishedReceiptId==prior)
+        }finally{dir.deleteRecursively()}
+    }
     println("PASS: $checks synthetic JVM checks; no camera, Android, or third-party apps used.")
 }
