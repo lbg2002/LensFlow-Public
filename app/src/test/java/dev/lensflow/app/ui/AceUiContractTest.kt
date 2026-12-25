@@ -85,7 +85,7 @@ class AceUiContractTest {
         assertEquals(listOf(mp4),originalsToSave(listOf(jpeg.copy(saved=true),mp4)))
         assertTrue(originalsToSave(listOf(jpeg.copy(saved=true))).isEmpty())
         assertTrue(originalsToSave(emptyList()).isEmpty())
-        assertEquals(Filter.values().toSet(),availableFilters(Source.LOCAL,CameraFamily.INSTA_ACE_PRO).toSet())
+        assertEquals(Filter.values().toSet()-setOf(Filter.SAVED,Filter.UNSAVED),availableFilters(Source.LOCAL,CameraFamily.INSTA_ACE_PRO).toSet())
         assertTrue(availableFilters(Source.CAMERA,CameraFamily.INSTA_ACE_PRO).contains(Filter.VIDEOS))
     }
     @Test fun filterRetainsOnlyExplicitPhysicalMembers(){
@@ -107,5 +107,41 @@ class AceUiContractTest {
         assertTrue(privateCopy.detail.contains("预览版"))
         assertTrue(privateCopy.detail.contains("验证签名"))
         assertTrue(privateCopy.detail.contains("本地 APK"))
+    }
+    @Test fun filteringNeverLosesHiddenSelectionOrAddsLateRaw(){
+        val both=changeVisibleSelection(emptyMap(),listOf(frame,clip),setOf("p"))
+        val visible=listOf(frame).filterPhotos(Filter.JPEG,"",false)
+        assertEquals(listOf(jpeg),selectedFrozenMembers(visible,both))
+        assertEquals(both,changeVisibleSelection(both,visible,setOf("p")))
+        val unticked=changeVisibleSelection(both,visible,emptySet())
+        assertEquals(mapOf("p" to setOf("b")),unticked)
+        val single=changeVisibleSelection(emptyMap(),visible,setOf("p"))
+        assertEquals(listOf(jpeg),selectedFrozenMembers(listOf(frame),single))
+        assertEquals(emptyMap<String,Set<String>>(),pruneFrozenMembers(single,listOf(clip)))
+    }
+    @Test fun imageFiltersAndDateSearchIncludeImportedOtherImages(){
+        val other=LensPhoto("png","holiday",listOf(LensMember("z","holiday.png",Format.OTHER)),date="2026-12-20")
+        assertEquals(listOf(other),listOf(other,clip).filterPhotos(Filter.PHOTOS,"2026-12-20",false))
+        assertEquals("日期未知",dateTitle("undated"))
+        val today=java.time.LocalDate.of(2026,12,25)
+        assertEquals("今天",dateTitle("2026-12-25",today));assertEquals("昨天",dateTitle("2026-12-24",today))
+    }
+    @Test fun layoutBucketsMaintainTouchSizeAndHonestCapacity(){
+        assertEquals(6,effectiveGridColumns(6,430f,1f))
+        assertTrue(effectiveGridColumns(6,320f,2f)<=3)
+        assertEquals(192,previewBucket(150));assertEquals(768,previewBucket(701))
+        assertEquals("容量待定",sizeSummary(listOf(jpeg)))
+        assertTrue(sizeSummary(listOf(jpeg,mp4)).contains("1 个大小未知"))
+        assertEquals("需要重新授权",availabilityLabel(listOf(jpeg.copy(readable=false,availability=MediaAvailability.NEEDS_PERMISSION))))
+    }
+    @Test fun shareMatchingKeyIsExactAndOrderIndependent(){
+        assertEquals(shareTargetKey(Source.LOCAL,listOf("a","b")),shareTargetKey(Source.LOCAL,listOf("b","a","a")))
+        assertNotEquals(shareTargetKey(Source.LOCAL,listOf("a:b")),shareTargetKey(Source.LOCAL,listOf("a","b")))
+        assertNotEquals(shareTargetKey(Source.LOCAL,listOf("a")),shareTargetKey(Source.CAMERA,listOf("a")))
+    }
+    @Test fun zoomCenterClampsEdgesButKeepsTouchWhenPossible(){
+        assertEquals(.5f,focalCenter(.2f,40f,80f,100f),.001f)
+        assertEquals(.45f,focalCenter(.4f,40f,200f,100f),.001f)
+        assertEquals(.25f,focalCenter(0f,10f,200f,100f),.001f)
     }
 }

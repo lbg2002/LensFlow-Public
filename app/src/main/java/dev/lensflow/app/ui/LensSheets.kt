@@ -20,14 +20,18 @@ import androidx.compose.ui.unit.*
     val updateCopy=updateAboutCopy(BuildConfig.PRIVATE_CAMERA_EDITION)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start=18.dp,end=18.dp,top=18.dp,bottom=bottom+12.dp)){
         Heading("设置");Spacer(Modifier.height(18.dp))
-        Group("连接与照片",listOf(
-            Triple(if(m.cameraFamily==CameraFamily.INSTA_ACE_PRO)"素材来源" else "相机连接",if(m.cameraFamily==CameraFamily.INSTA_ACE_PRO)m.aceFolderLabel?:m.aceSourceStatus() else m.connection.status){open(Sheet.CONNECTION)},
-            Triple("传输任务",m.transfers.size.toString()+" 项"){open(Sheet.TASKS)},
-            Triple("保存位置",m.settings.destination){send(LensAction.ChooseDirectory)},
-            Triple("网格密度","每行 "+m.settings.columns+" 项"){send(LensAction.Columns(if(m.settings.columns>=6)2 else m.settings.columns+1))}
-        )+(if(BuildConfig.PRIVATE_CAMERA_EDITION)listOf(Triple("影石 SDK 隐私","查看或撤回"){send(LensAction.AcePrivacy)})else emptyList()))
-        Group("外观与性能", listOf(Triple("外观",themeLabel(m.settings.theme)){open(Sheet.THEME)},Triple("玻璃材质",glassLabel(m.settings.glass)){open(Sheet.GLASS)},Triple("图像缓存",m.cacheStatus?:"查看"){open(Sheet.CACHE)}))
-        Group("应用联动",listOf(Triple("默认接收应用",m.shareApps.firstOrNull{it.id==m.settings.shareTarget}?.title?:"系统分享"){open(Sheet.DEFAULT_APP)},Triple("修图提示词",m.settings.presets.size.toString()+" 条"){open(Sheet.PRESETS)}))
+        Group("导入与传输",listOf(
+            Triple("保存位置",m.settings.destination){open(Sheet.DESTINATION)},
+            Triple("传输记录",if(m.transfers.any{it.canCancel})"进行中" else if(m.transfers.any{it.canReconcile})"需核对" else "${m.transfers.size} 项"){open(Sheet.TASKS)},
+            Triple("素材来源",if(m.cameraFamily==CameraFamily.INSTA_ACE_PRO)m.aceFolderLabel?:m.aceSourceStatus() else m.connection.status){open(Sheet.CONNECTION)}
+        ))
+        Group("显示与浏览",listOf(
+            Triple("外观",themeLabel(m.settings.theme)){open(Sheet.THEME)},
+            Triple("网格密度","每行 "+m.settings.columns+" 项"){open(Sheet.DENSITY)},
+            Triple("悬浮控件",glassLabel(m.settings.glass)){open(Sheet.GLASS)}
+        ))
+        Group("分享与修图",listOf(Triple("接收应用",m.shareApps.firstOrNull{it.id==m.settings.shareTarget}?.title?:if(m.settings.shareTarget==null)"系统分享" else "已设置"){open(Sheet.DEFAULT_APP)},Triple("提示词预设",m.settings.presets.size.toString()+" 条"){open(Sheet.PRESETS)}))
+        Group("隐私与存储",listOf(Triple("图像缓存",m.cacheStatus?:"查看"){open(Sheet.CACHE)})+(if(BuildConfig.PRIVATE_CAMERA_EDITION)listOf(Triple("影石 SDK 隐私","查看或撤回"){send(LensAction.AcePrivacy)})else emptyList()))
         Micro("关于",Modifier.padding(bottom=6.dp))
         SolidPanel(Modifier.fillMaxWidth(),18){
             Column {
@@ -52,21 +56,21 @@ import androidx.compose.ui.unit.*
                 }
             }
         }
-        Text("无内置 AI 服务。相机删除与本地删除分别确认。",Modifier.padding(vertical=12.dp),color=I.sub,fontSize=12.sp)
+        Text("相机素材只读；本地删除交给系统确认。",Modifier.padding(vertical=12.dp),color=I.sub,fontSize=12.sp)
     }
 }
 @Composable private fun Group(title:String,rows:List<Triple<String,String,()->Unit>>){
     Micro(title,Modifier.padding(bottom=6.dp));SolidPanel(Modifier.fillMaxWidth(),18){
         Column{rows.forEachIndexed{i,(label,value,doIt)->
             Row(Modifier.fillMaxWidth().clickable(role=Role.Button,onClick=doIt).heightIn(min=52.dp).padding(horizontal=14.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically){
-                Text(label,Modifier.weight(1f),color=I.fg,fontSize=15.sp);Text(value,Modifier.widthIn(max=150.dp),color=I.sub,fontSize=13.sp,maxLines=2);Spacer(Modifier.width(6.dp));Glyph("next",I.sub,Modifier.size(14.dp))
+                Text(label,Modifier.weight(1f),color=I.fg,fontSize=16.sp);Text(value,Modifier.widthIn(max=150.dp),color=I.sub,fontSize=13.sp,maxLines=2);Spacer(Modifier.width(6.dp));Glyph("next",I.sub,Modifier.size(14.dp))
             }
             if(i<rows.lastIndex)HorizontalDivider(color=I.line.copy(alpha=.55f))
         }}
     };Spacer(Modifier.height(16.dp))
 }
 private fun themeLabel(t:ThemeChoice)=when(t){ThemeChoice.SYSTEM->"跟随系统";ThemeChoice.DARK->"深色";ThemeChoice.LIGHT->"浅色"}
-private fun glassLabel(t:GlassChoice)=when(t){GlassChoice.AUTO->"自动";GlassChoice.PREMIUM->"极致";GlassChoice.BALANCED->"均衡";GlassChoice.SAVER->"省电"}
+private fun glassLabel(t:GlassChoice)=if(t==GlassChoice.SAVER)"降低透明度" else "自动"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun LensSheet(
@@ -75,9 +79,9 @@ private fun glassLabel(t:GlassChoice)=when(t){GlassChoice.AUTO->"自动";GlassCh
 ){
     val title=when(sheet){
         Sheet.CONNECTION->if(m.cameraFamily==CameraFamily.INSTA_ACE_PRO)"素材来源" else "相机连接"; Sheet.FILTER->"查找素材";Sheet.TASKS->"传输任务";Sheet.SHARE->"交给其他应用"
-        Sheet.DELETE->if(src==Source.CAMERA)"从相机 SD 卡删除" else "从本地删除";Sheet.MEMBERS->"下载原始文件"
+        Sheet.DELETE->if(src==Source.CAMERA)"删除演示素材" else "移到系统回收站";Sheet.MEMBERS->"保存原件"
         Sheet.INFO->"文件信息";Sheet.PRESETS->"提示词预设";Sheet.THEME->"外观";Sheet.GLASS->"玻璃材质"
-        Sheet.DEFAULT_APP->"默认接收应用";Sheet.CACHE->"缓存管理"
+        Sheet.DEFAULT_APP->"默认接收应用";Sheet.CACHE->"缓存管理";Sheet.DENSITY->"网格密度";Sheet.DESTINATION->"保存位置"
     }
     var confirmAceWifi by remember(sheet,m.cameraFamily) { mutableStateOf(false) }
     val st=rememberModalBottomSheetState(skipPartiallyExpanded=true)
@@ -94,10 +98,10 @@ private fun glassLabel(t:GlassChoice)=when(t){GlassChoice.AUTO->"自动";GlassCh
                             if(m.aceWireless())Body("已建立只读无线连接。")
                             if(m.connection.busy)Act("停止读取或连接",{send(LensAction.Disconnect);dismiss()})
                             else {
-                                Act("刷新当前来源",{send(LensAction.Refresh);dismiss()},primary=true)
+                                Act(if(m.aceWireless())"重新连接" else "刷新当前来源",{send(LensAction.Refresh);dismiss()},primary=true)
                                 Act("关闭当前来源",{send(LensAction.Disconnect);dismiss()})
                             }
-                            Body("切换来源前请关闭当前来源。")
+                            Body(if(m.aceWireless())"重新连接需要再次机身授权。" else "切换来源前请关闭当前来源。")
                         }else{
                             if(m.aceSdkAvailable){
                                 Body("先连接相机 Wi-Fi，并在机身确认授权。首次使用需同意影石 SDK 隐私说明；不同意仍可读取素材文件夹。")
@@ -112,16 +116,16 @@ private fun glassLabel(t:GlassChoice)=when(t){GlassChoice.AUTO->"自动";GlassCh
                     var address by remember{mutableStateOf("")}
                     if(m.connection.online||m.connection.busy){Act(if(m.connection.busy)"停止连接" else "断开连接",{send(LensAction.Disconnect);dismiss()})}
                     else {
-                        OutlinedTextField(address,{address=it},label={Text("相机屏幕显示的地址")},singleLine=true,modifier=Modifier.fillMaxWidth())
-                        m.settings.lastCameraAddress?.takeIf{it.isNotBlank()}?.let { last ->
-                            Act("填入最近地址",{address=last});Body(last)
+                        if(m.connection.wifiEnabled||m.connection.wifiAlbumEnabled){
+                            var help by remember{mutableStateOf(false)}
+                            OutlinedTextField(address,{address=it},label={Text("相机屏幕显示的地址")},singleLine=true,modifier=Modifier.fillMaxWidth())
+                            m.settings.lastCameraAddress?.takeIf{it.isNotBlank()}?.let{last->TextButton(onClick={address=last}){Text("使用最近地址 · "+last)}}
+                            if(m.connection.wifiAlbumEnabled)Act("打开无线只读相册",{send(LensAction.Connect("WIFI_RO",address.trim()));dismiss()},address.isNotBlank(),primary=true,modifier=Modifier.fillMaxWidth())
+                            TextButton(onClick={help=!help}){Text(if(help)"收起连接帮助" else "连接帮助")}
+                            if(help){Body("诊断只读取机身提供的信息，不会自动配对或下载照片。");Act("诊断机身地址",{send(LensAction.Connect("WIFI",address.trim()));dismiss()},m.connection.wifiEnabled&&address.isNotBlank())}
                         }
-                        Body("仅读取相机提供的诊断信息，不会自动配对或下载照片。")
-                        Act("诊断机身地址",{send(LensAction.Connect("WIFI",address.trim().takeIf{it.isNotEmpty()}));dismiss()},m.connection.wifiEnabled && address.isNotBlank(),primary=!m.connection.wifiAlbumEnabled)
-                        if(m.connection.wifiAlbumEnabled)Act("打开无线只读相册",{send(LensAction.Connect("WIFI_RO",address.trim()));dismiss()},address.isNotBlank(),primary=true)
-                        else Body("无线相册未启用：本版本没有获准的相机读取配置。USB 和本地图库仍可使用。")
-                        if(!m.connection.wifiEnabled)Body("当前无法执行机身地址诊断。")
-                        Act("连接 USB 相机",{send(LensAction.Connect("USB"));dismiss()},m.connection.usbEnabled)
+                        Act("选择素材文件夹",{send(LensAction.OpenDirectorySource);dismiss()},primary=!m.connection.wifiAlbumEnabled,modifier=Modifier.fillMaxWidth())
+                        Act("连接 USB 相机",{send(LensAction.ConnectUsbSource);dismiss()},m.connection.usbEnabled)
                         if(!m.connection.usbEnabled)Body("USB 连接当前不可用。")
                         if(m.demoAvailable){Act("打开演示图库",{send(LensAction.Connect("DEMO"));dismiss()});Body("演示数据不会访问相机或 SD 卡。")}
                     }
@@ -142,7 +146,7 @@ private fun glassLabel(t:GlassChoice)=when(t){GlassChoice.AUTO->"自动";GlassCh
                     m.transfers.drop(page*20).take(20).forEach{j->
                         Text(j.title,color=I.fg,fontWeight=FontWeight.Medium)
                         Body(listOfNotNull(j.status,transferProgress(j),SizeText(j.bytes),j.rate,j.eta).joinToString(" · "))
-                        Row{if(j.canCancel)Chip("取消",false){send(LensAction.TransferCommand(j.id,false))};if(j.canRetry)Chip("重试",false){send(LensAction.TransferCommand(j.id,true))}}
+                        Row{if(j.canCancel)Chip("取消",false){send(LensAction.TransferCommand(j.id,false))};if(j.canRetry)Chip("重试",false){send(LensAction.TransferCommand(j.id,true))};if(j.canReconcile)Chip("核对保存结果",false){send(LensAction.ReconcileTransfers)}}
                     }
                     Pages(page,m.transfers.size,20){page=it}
                 }
@@ -151,14 +155,38 @@ private fun glassLabel(t:GlassChoice)=when(t){GlassChoice.AUTO->"自动";GlassCh
                         LaunchedEffect(src,photo.id){send(LensAction.LoadInfo(src,photo.id))}
                         Text(photo.name,color=I.fg,fontWeight=FontWeight.SemiBold);Body(photo.previewLabel)
                         photo.info.forEach{(k,v)->Body(k+"   "+v)}
-                        if(src==Source.LOCAL && !photo.isVideo && photo.origin!=LocalOrigin.CAMERA_DOWNLOAD) LinkOriginal(m,photo,send,dismiss)
-                        photo.members.forEach{Body(it.name+" · "+SizeText(it.bytes)+" · "+if(it.verifiedBackup)"备份已核验" else if(it.saved)"已保存，未独立核验" else "未核验备份")}
+                        if(src==Source.LOCAL && !photo.isVideo && photo.origin==LocalOrigin.DERIVATIVE) LinkOriginal(m,photo,send,dismiss)
+                        val candidate=(if(src==Source.LOCAL)m.local else m.camera).flatMap{it.members}.firstOrNull{it.id==photo.pairCandidateId}
+                        val first=photo.members.singleOrNull()
+                        var confirmPair by remember(photo.id){mutableStateOf(false)}
+                        if(first!=null&&candidate!=null&&first.readable&&candidate.readable){
+                            Body("可能为一组："+candidate.name+"。请确认同一次拍摄，不会自动配对。")
+                            Act("确认配对",{confirmPair=true})
+                            if(confirmPair)AlertDialog(onDismissRequest={confirmPair=false},title={Text("确认同次拍摄？")},text={Text(first.name+" 与 "+candidate.name+"。仅建立成员关系，不移动或覆盖原件。")},dismissButton={TextButton(onClick={confirmPair=false}){Text("取消")}},confirmButton={TextButton(onClick={send(LensAction.ConfirmPair(first.id,candidate.id));confirmPair=false;dismiss()}){Text("确认配对")}})
+                        }
+                        if(photo.members.size>1)Act("拆分配对",{send(LensAction.SplitPair(photo.members.first().id));dismiss()})
+                        photo.members.forEach{Body(it.name+" · "+SizeText(it.bytes)+" · "+if(it.verifiedBackup)"备份已核验" else if(it.saved)"已保存，未独立核验" else if(it.possibleSaved)"可能已保存，需核验" else "未核验备份")}
                     }
                 }
                 Sheet.THEME-> ThemeChoice.values().forEach{Act(themeLabel(it),{send(LensAction.Theme(it));dismiss()},primary=m.settings.theme==it)}
                 Sheet.GLASS->{
-                    Body("省电或热限制时优先降低装饰，不改变照片画质。未经设备实测，极致模式使用均衡材质。")
-                    GlassChoice.values().forEach{Act(glassLabel(it),{send(LensAction.Glass(it));dismiss()},primary=m.settings.glass==it)}
+                    Body("自动在省电、高温或内存压力时降低装饰，不改变照片画质。")
+                    listOf(GlassChoice.AUTO,GlassChoice.SAVER).forEach{Act(glassLabel(it),{send(LensAction.Glass(it));dismiss()},primary=glassLabel(m.settings.glass)==glassLabel(it),modifier=Modifier.fillMaxWidth())}
+                }
+                Sheet.DENSITY->{
+                    var columns by remember{mutableIntStateOf(m.settings.columns)}
+                    Body("选择照片网格密度；窄屏和大字号会自动减少列数。")
+                    SolidPanel(Modifier.fillMaxWidth(),14){
+                        Column(Modifier.padding(8.dp)){repeat(2){Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(3.dp)){repeat(columns){Box(Modifier.weight(1f).aspectRatio(1f).clip(RoundedCornerShape(3.dp)).background(I.accent.copy(alpha=.18f)))}};Spacer(Modifier.height(3.dp))}}
+                    }
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(2.dp)){(2..6).forEach{n->Box(Modifier.weight(1f)){Chip(n.toString()+" 列",columns==n){columns=n}}}}
+                    Act("应用 ${columns} 列",{send(LensAction.Columns(columns));dismiss()},primary=true,modifier=Modifier.fillMaxWidth())
+                }
+                Sheet.DESTINATION->{
+                    Body("当前保存到 · "+m.settings.destination)
+                    Act("选择文件夹",{send(LensAction.ChooseDirectory);dismiss()},primary=true,modifier=Modifier.fillMaxWidth())
+                    Act("恢复默认相册",{send(LensAction.RestoreDefaultDestination);dismiss()},modifier=Modifier.fillMaxWidth())
+                    Body("仅改变新文件的保存位置，不移动旧文件。图片和视频分别保存到系统允许的对应位置。")
                 }
                 Sheet.DEFAULT_APP->{
                     Act("系统分享",{send(LensAction.SetDefaultTarget(null));dismiss()},primary=m.settings.shareTarget==null)
@@ -216,9 +244,9 @@ private fun glassLabel(t:GlassChoice)=when(t){GlassChoice.AUTO->"自动";GlassCh
 }}
 @Composable private fun MemberOps(sheet:Sheet,m:LensScreenState,src:Source,revision:Long,members:List<LensMember>,dismiss:()->Unit,submittedClose:()->Unit,send:(LensAction)->Unit,openLocal:()->Unit){
     val ids=remember(members){members.map{it.id}.toSet()}
-    var selected by remember(sheet,src,revision,ids){mutableStateOf(if(sheet==Sheet.SHARE && members.any{it.format==Format.JPEG})members.filter{it.format==Format.JPEG || it.format==Format.VIDEO}.map{it.id}.toSet() else ids)}
+    var selected by remember(sheet,src){mutableStateOf(if(sheet==Sheet.SHARE && members.any{it.format==Format.JPEG})members.filter{it.format==Format.JPEG || it.format==Format.VIDEO}.map{it.id}.toSet() else ids)}
     var page by remember{mutableIntStateOf(0)}
-    var showFiles by remember(sheet,src,revision,ids){mutableStateOf(sheet==Sheet.DELETE)}
+    var showFiles by remember(sheet,src){mutableStateOf(sheet==Sheet.DELETE)}
     var showPrompt by remember{mutableStateOf(false)}
     var ack by remember{mutableStateOf(false)}
     var submitted by remember{mutableStateOf(false)}
@@ -228,24 +256,52 @@ private fun glassLabel(t:GlassChoice)=when(t){GlassChoice.AUTO->"自动";GlassCh
     var prompt by remember(target){mutableStateOf(initialSharePrompt(target,m.settings))}
     val review=m.deleteReview?.takeIf{sheet==Sheet.DELETE && it.source==src && requested}
     val chosen=members.filter{it.id in selected}
+    LaunchedEffect(ids){selected=selected.intersect(ids);page=0}
+    val chosenIds=chosen.map{it.id}
+    val targetKey=shareTargetKey(src,chosenIds)
+    val matchingTargets=m.shareTargetKey==targetKey&&!m.shareTargetLoading
+    val canPrepareShare=chosen.size in 1..MAX_SHARE_FILES&&chosen.all{it.readable}
+    LaunchedEffect(sheet,targetKey,canPrepareShare){if(sheet==Sheet.SHARE&&canPrepareShare&&!m.shareNeedsLocalOriginal(src,chosen))send(LensAction.QueryShareTargets(src,chosenIds))}
+    val allowedTarget=target==null || (matchingTargets&&m.shareApps.any{it.id==target})
     if(submitted && m.deleteReview==null)LaunchedEffect(Unit){submittedClose()}
-    Body(if(sheet==Sheet.DELETE)"仅处理勾选的实际文件。相机卡不提供回收站。" else if(members.any{it.format==Format.VIDEO}) "使用原始文件，不转码。代理预览不会替代原件。" else "按实际文件选择；RAW 与 JPEG 是不同的原件。")
+    Text("${chosen.size} 个文件 · "+sizeSummary(chosen),fontSize=16.sp,color=I.fg,fontWeight=FontWeight.Medium)
+    if(sheet==Sheet.MEMBERS){
+        val scopes=listOf("全部原件" to members)+listOf(Format.JPEG to "仅 JPEG",Format.RAW to "仅 RAW",Format.VIDEO to "仅视频").mapNotNull{(fmt,label)->members.filter{it.format==fmt}.takeIf{it.isNotEmpty()}?.let{label to it}}
+        scopes.forEach{(label,files)->
+            val exact=files.map{it.id}.toSet();val active=selected==exact
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(if(active)I.accent.copy(alpha=.18f)else I.bg).clickable(role=Role.RadioButton){selected=exact}.padding(horizontal=14.dp).heightIn(min=52.dp),verticalAlignment=Alignment.CenterVertically){
+                Text(label,Modifier.weight(1f),color=I.fg,fontSize=16.sp,fontWeight=if(active)FontWeight.SemiBold else FontWeight.Normal)
+                Text(sizeSummary(files),color=I.sub,fontSize=13.sp)
+                if(active){Spacer(Modifier.width(8.dp));Text("✓",color=I.accent,fontSize=18.sp)}
+            }
+        }
+    }
+    if(sheet==Sheet.DELETE)Body(if(src==Source.CAMERA)"仅模拟数据允许删除；真实相机只读。" else "仅处理勾选的实际文件，最终由系统复核。")
+    else if(members.any{it.format==Format.VIDEO})Body("保存原件，不转码；代理文件不会替代原件。")
+    if(sheet==Sheet.SHARE&&members.any{it.format==Format.RAW&&it.id !in selected})Body("另有 "+members.count{it.format==Format.RAW&&it.id !in selected}+" 个 RAW 未包含。")
     if(review==null){
         if(sheet!=Sheet.DELETE){Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable{showFiles=!showFiles},verticalAlignment=Alignment.CenterVertically){Text("已选 "+chosen.size+" / "+members.size+" 个原件",Modifier.weight(1f),color=I.fg,fontWeight=FontWeight.Medium);Text(if(showFiles)"收起" else "查看文件",color=I.accent);Glyph("down",I.sub,Modifier.size(18.dp))}}
         if(showFiles){
-        Row(Modifier.horizontalScroll(rememberScrollState())){
+        if(sheet!=Sheet.MEMBERS)Row(Modifier.horizontalScroll(rememberScrollState())){
             Chip("全部 "+members.size,selected==ids){selected=ids}
             listOf(Format.JPEG to "仅 JPEG",Format.RAW to "仅 RAW",Format.VIDEO to "仅视频").forEach{(fmt,label)->if(members.any{it.format==fmt})Chip(label,chosen.isNotEmpty()&&chosen.all{it.format==fmt}){selected=members.filter{it.format==fmt}.map{it.id}.toSet()}}
         }
         members.drop(page*5).take(5).forEach{p->
             Row(Modifier.fillMaxWidth().clickable(role=Role.Checkbox){selected=if(p.id in selected)selected-p.id else selected+p.id}.heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
-                Checkbox(checked=p.id in selected,onCheckedChange=null);Spacer(Modifier.width(8.dp));Column{Text(p.name,color=I.fg,fontSize=14.sp);Body(SizeText(p.bytes)+(if(p.verifiedBackup)" · 已核验备份" else ""))}
+                Checkbox(checked=p.id in selected,onCheckedChange=null);Spacer(Modifier.width(8.dp));Column{Text(p.name,color=I.fg,fontSize=14.sp);Body(SizeText(p.bytes)+(if(p.verifiedBackup)" · 已核验备份" else if(!p.readable)" · "+(availabilityLabel(listOf(p))?:"不可读") else ""))}
             }
         };Pages(page,members.size,5){page=it}
         }
     }
     when(sheet){
-        Sheet.MEMBERS->Act("下载 "+chosen.size+" 个原文件",{send(LensAction.Download(chosen.map{it.id}));dismiss()},chosen.isNotEmpty() && chosen.all{it.readable} && m.sourceReadable(),primary=true)
+        Sheet.MEMBERS->{
+            HorizontalDivider()
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Body("保存到");Spacer(Modifier.weight(1f));Text(m.settings.destination,color=I.fg,fontWeight=FontWeight.Medium)}
+            Body("保存期间请保持光影流在前台。")
+            if(chosen.size>MAX_SAVE_FILES)Body("一次最多保存 $MAX_SAVE_FILES 个文件，请减少选择或分批。")
+            if(chosen.any{!it.readable})Body("部分原件暂不可读，请核对授权或文件状态。")
+            Act("保存 ${chosen.size} 个文件 · "+sizeSummary(chosen),{send(LensAction.Download(chosenIds));dismiss()},chosen.size in 1..MAX_SAVE_FILES&&chosen.all{it.readable}&&m.sourceReadable(),primary=true,modifier=Modifier.fillMaxWidth())
+        }
         Sheet.SHARE->{
             if(m.shareNeedsLocalOriginal(src,chosen)){
                 val missing=originalsToSave(chosen)
@@ -254,12 +310,15 @@ private fun glassLabel(t:GlassChoice)=when(t){GlassChoice.AUTO->"自动";GlassCh
                     Act("前往本地相册",{dismiss();openLocal()},primary=true,modifier=Modifier.fillMaxWidth())
                 }else{
                     Body(if(missing.size==chosen.size)"请先保存相机原件，再从本地相册分享。" else "已有 "+(chosen.size-missing.size)+" 个原件保存。仅下载其余 "+missing.size+" 个。")
-                    Act("下载 "+missing.size+" 个未保存原件",{send(LensAction.Download(missing.map{it.id}));dismiss()},m.sourceReadable()&&missing.all{it.readable},primary=true,modifier=Modifier.fillMaxWidth())
+                    Act("下载 "+missing.size+" 个未保存原件",{send(LensAction.Download(missing.map{it.id}));dismiss()},m.sourceReadable()&&missing.size in 1..MAX_SAVE_FILES&&missing.all{it.readable},primary=true,modifier=Modifier.fillMaxWidth())
                     if(missing.size<chosen.size)Act("前往本地相册",{dismiss();openLocal()},modifier=Modifier.fillMaxWidth())
                 }
             }else{
             Body(if((m.cameraFamily==CameraFamily.INSTA_ACE_PRO && m.aceFolderLabel!=null) || src==Source.LOCAL)"只向你选择的应用临时授权读取所选文件。" else "先确认文件已保存到手机，再交给接收应用仅读。相机 Wi-Fi 可能没有互联网；不会自动切网，是否发送由你决定。")
-            Row(Modifier.horizontalScroll(rememberScrollState())){Chip("系统分享",target==null){target=null};m.shareApps.forEach{a->Chip(a.title,target==a.id){target=a.id}}}
+            if(chosen.size>MAX_SHARE_FILES)Body("一次最多分享 $MAX_SHARE_FILES 个文件，请减少选择或分批。")
+            Row(Modifier.horizontalScroll(rememberScrollState())){Chip("系统分享",target==null){target=null};if(matchingTargets)m.shareApps.forEach{a->Chip(a.title,target==a.id){target=a.id}}}
+            if(m.shareTargetLoading)Body("正在查找支持这组文件的应用…")
+            if(target!=null&&!allowedTarget&&!m.shareTargetLoading)Body("已选接收应用无法接收或尚未确认这组文件。请选择系统分享或其他可用应用。")
             Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable{showPrompt=!showPrompt},verticalAlignment=Alignment.CenterVertically){
                 Column(Modifier.weight(1f)){Text("附加提示词",color=I.fg,fontSize=15.sp);Text(if(prompt.isBlank())"不附加" else prompt.take(60)+(if(prompt.length>60)"…" else ""),color=I.sub,fontSize=12.sp)}
                 if(prompt.isNotBlank())TextButton(onClick={prompt=""}){Text("清除")}
@@ -274,11 +333,11 @@ private fun glassLabel(t:GlassChoice)=when(t){GlassChoice.AUTO->"自动";GlassCh
             }}
             if(prompt.isNotBlank()) Act("复制提示词",{clipboard.setText(androidx.compose.ui.text.AnnotatedString(prompt))})
             }
-            Act("准备并分享 "+chosen.size+" 个文件",{send(LensAction.Share(src,chosen.map{it.id},target,prompt.trim().takeIf{it.isNotEmpty()}));dismiss()},chosen.isNotEmpty() && chosen.all{it.readable} && !m.shareNeedsLocalOriginal(src,chosen),primary=true,modifier=Modifier.fillMaxWidth())
+            Act("准备并分享 "+chosen.size+" 个文件",{send(LensAction.Share(src,chosen.map{it.id},target,prompt.trim().takeIf{it.isNotEmpty()}));dismiss()},canPrepareShare&&allowedTarget&& !m.shareNeedsLocalOriginal(src,chosen),primary=true,modifier=Modifier.fillMaxWidth())
             }
         }
         Sheet.DELETE->if(review==null){
-            val allow=chosen.isNotEmpty()&&chosen.all{it.deleteAllowed && (src==Source.LOCAL || it.protected==false)} && (src==Source.LOCAL || m.connection.online)
+            val allow=chosen.isNotEmpty()&&chosen.all{it.readable && it.deleteAllowed && (src==Source.LOCAL || it.protected==false)} && (src==Source.LOCAL || m.connection.online)
             if(!allow)Body("当前选项未具备安全删除条件。身份、保护状态或设备能力未知时保持只读。")
             Act("复核 "+chosen.size+" 个文件",{requested=true;send(LensAction.ReviewDelete(src,chosen.map{it.id},revision))},allow)
         }else{
@@ -290,7 +349,7 @@ private fun glassLabel(t:GlassChoice)=when(t){GlassChoice.AUTO->"自动";GlassCh
                 Row(Modifier.fillMaxWidth().clickable(role=Role.Checkbox){ack=!ack}.heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){Checkbox(ack,null);Spacer(Modifier.width(8.dp));Text("我了解部分文件没有已核验的原图备份。",color=I.danger)}
             }
             Act("取消",dismiss)
-            Act((if(src==Source.CAMERA)"从相机永久删除 " else "从本地删除 ")+review.items.size+" 个文件",{
+            Act((if(src==Source.CAMERA)"删除演示文件 " else "移到系统回收站 ")+review.items.size+" 个文件",{
                 if(!submitted && review.canSubmit(selected,ack)){submitted=true;send(LensAction.ConfirmDelete(review.token))}
             },!submitted && review.canSubmit(selected,ack),danger=true)
         }
@@ -305,7 +364,7 @@ private fun glassLabel(t:GlassChoice)=when(t){GlassChoice.AUTO->"自动";GlassCh
     var out by remember(result.id){mutableStateOf(result.members.singleOrNull()?.id)}
     var original by remember(m.localRevision){mutableStateOf<String?>(null)}
     var q by remember{mutableStateOf("")};var page by remember(q){mutableIntStateOf(0)}
-    val candidates=remember(m.local,result.id){m.local.asSequence().filter{it.id!=result.id && it.origin!=LocalOrigin.DERIVATIVE}.flatMap{it.members.asSequence()}.distinctBy{it.id}.toList()}
+    val candidates=remember(m.local,result.id){m.local.asSequence().filter{it.id!=result.id && it.origin!=LocalOrigin.DERIVATIVE&&!it.isVideo}.flatMap{it.members.asSequence().filter{m->m.readable}}.distinctBy{it.id}.toList()}
     val resultMember=result.members.firstOrNull{it.id==out}
     val originalMember=candidates.firstOrNull{it.id==original}
     Body("只记录两张照片的对应关系，不移动、不覆盖任何文件。")

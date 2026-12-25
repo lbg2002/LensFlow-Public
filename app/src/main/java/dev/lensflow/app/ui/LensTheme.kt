@@ -19,8 +19,8 @@ internal data class Ink(val bg:Color,val panel:Color,val glass:Color,val fg:Colo
 internal val LocalInk=staticCompositionLocalOf<Ink>{error("LensFlow theme required")}
 internal val I:Ink @Composable get()=LocalInk.current
 internal fun palette(dark:Boolean,saver:Boolean)=if(dark)
-    Ink(Color(0xff101117),Color(0xff1b1c25),Color(0xff282a35),Color(0xfff5f4f8),Color(0xffb4b6c3),Color(0xff41434f),Color(0xffc4b8fa),Color(0xff211938),Color(0xffffadae),Color(0xffa4d5b1),true,saver)
-else Ink(Color(0xfff5f5f8),Color.White,Color(0xffe9e8f2),Color(0xff171722),Color(0xff5d5d70),Color(0xffcccad8),Color(0xff665095),Color.White,Color(0xff9e2538),Color(0xff2c6744),false,saver)
+    Ink(Color(0xff101012),Color(0xff1c1c1f),Color(0xff28282f),Color(0xfff5f5f7),Color(0xffbdbdc6),Color(0xff48484e),Color(0xffc4b8ff),Color(0xff241b47),Color(0xffffabb1),Color(0xff91e4bd),true,saver)
+else Ink(Color(0xfff5f5f7),Color.White,Color(0xffefedf7),Color(0xff1c1c1e),Color(0xff56565e),Color(0xffd2d0dc),Color(0xff5845ac),Color.White,Color(0xffb32638),Color(0xff006c48),false,saver)
 
 /** Glass only for floating controls. Static gradients avoid blur, framebuffer sampling and continuous animation. */
 @Composable internal fun Glass(modifier:Modifier=Modifier,radius:Int=26,content:@Composable ()->Unit){
@@ -32,8 +32,8 @@ else Ink(Color(0xfff5f5f8),Color.White,Color(0xffe9e8f2),Color(0xff171722),Color
 @Composable internal fun SolidPanel(modifier:Modifier=Modifier,radius:Int=18,content:@Composable ()->Unit){
     Box(modifier.clip(RoundedCornerShape(radius.dp)).background(I.panel)){content()}
 }
-@Composable internal fun Micro(label:String,modifier:Modifier=Modifier){Text(label,modifier,color=I.sub,fontSize=12.sp,letterSpacing=.15.sp,fontWeight=FontWeight.SemiBold)}
-@Composable internal fun Heading(label:String,modifier:Modifier=Modifier){Text(label,modifier,color=I.fg,fontSize=28.sp,lineHeight=34.sp,fontWeight=FontWeight.SemiBold)}
+@Composable internal fun Micro(label:String,modifier:Modifier=Modifier){Text(label,modifier,color=I.sub,fontSize=14.sp,letterSpacing=0.sp,fontWeight=FontWeight.SemiBold)}
+@Composable internal fun Heading(label:String,modifier:Modifier=Modifier){Text(label,modifier,color=I.fg,fontSize=30.sp,lineHeight=38.sp,fontWeight=FontWeight.SemiBold)}
 @Composable internal fun Chip(label:String,selected:Boolean,click:()->Unit) {
     val c=I
     Box(Modifier.widthIn(min=48.dp).heightIn(min=48.dp).semantics{this.selected=selected}.clickable(role=Role.Button,onClick=click).padding(vertical=7.dp,horizontal=2.dp),contentAlignment=Alignment.Center) {
@@ -44,10 +44,10 @@ else Ink(Color(0xfff5f5f8),Color.White,Color(0xffe9e8f2),Color(0xff171722),Color
     val c=I
     val fill=when { !enabled->c.line.copy(alpha=.4f); danger->if(c.dark)Color(0xff842c38) else Color(0xffa12639);primary->c.accent;else->c.glass }
     val fg=when{!enabled->c.sub;danger->Color.White;primary->c.onAccent;else->c.fg}
-    Box(modifier.clip(RoundedCornerShape(14.dp)).background(fill).clickable(enabled=enabled,role=Role.Button,onClick=onClick).heightIn(min=48.dp).padding(horizontal=12.dp,vertical=9.dp), contentAlignment=Alignment.Center){Text(label,color=fg,fontWeight=FontWeight.SemiBold,fontSize=14.sp)}
+    Box(modifier.clip(RoundedCornerShape(14.dp)).background(fill).clickable(enabled=enabled,role=Role.Button,onClick=onClick).heightIn(min=48.dp).padding(horizontal=12.dp,vertical=9.dp), contentAlignment=Alignment.Center){Text(label,color=fg,fontWeight=FontWeight.SemiBold,fontSize=16.sp)}
 }
 @Composable internal fun Glyph(kind:String,color:Color,modifier:Modifier=Modifier){
-    Canvas(modifier.size(21.dp)) {
+    Canvas(modifier.size(24.dp)) {
         val u=size.minDimension/24f
         fun pt(x:Int,y:Int)=Offset(x*u,y*u)
         fun line(vararg pts:Pair<Int,Int>) {pts.asList().zipWithNext().forEach{(a,b)->drawLine(color,pt(a.first,a.second),pt(b.first,b.second),1.7f*u,StrokeCap.Round)}}
@@ -71,6 +71,7 @@ else Ink(Color(0xfff5f5f8),Color.White,Color(0xffe9e8f2),Color(0xff171722),Color
             "compare"->{box(2,4,9,16);box(13,4,9,16)}
             "info"->{circle(12,12,9);line(12 to 11,12 to 16);circle(12,7,1)}
             "search"->{circle(10,10,6);line(15 to 15,21 to 21)}
+            "calendar"->{box(3,5,18,16);line(3 to 10,21 to 10);line(8 to 2,8 to 7);line(16 to 2,16 to 7);circle(9,14,1);circle(15,14,1)}
             "close"->{line(5 to 5,19 to 19);line(19 to 5,5 to 19)}
             "plus"->{line(3 to 12,21 to 12);line(12 to 3,12 to 21)}
             "refresh"->{drawArc(color,10f,280f,false,pt(4,4),Size(16*u,16*u), style=Stroke(1.6f*u));line(18 to 3,18 to 8,13 to 8)}
@@ -82,7 +83,7 @@ else Ink(Color(0xfff5f5f8),Color.White,Color(0xffe9e8f2),Color(0xff171722),Color
     val c=I; val fg=when{!enabled->c.sub.copy(alpha=.6f);selected->c.accent;else->c.fg}
     Column(modifier.clip(RoundedCornerShape(16.dp)).background(if(selected&&caption)c.accent.copy(alpha=.15f) else Color.Transparent).clickable(enabled=enabled,role=Role.Button,onClick=click)
         .semantics(mergeDescendants=true){contentDescription=label;this.selected=selected}.widthIn(min=48.dp).heightIn(min=48.dp).padding(4.dp),verticalArrangement=Arrangement.Center,horizontalAlignment=Alignment.CenterHorizontally){
-        Glyph(kind,fg);if(caption)Text(label,color=fg,fontSize=11.sp,maxLines=1)
+        Glyph(kind,fg);if(caption)Text(label,color=fg,fontSize=12.sp,maxLines=1)
     }
 }
 

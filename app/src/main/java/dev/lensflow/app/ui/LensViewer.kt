@@ -26,10 +26,14 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -88,14 +92,15 @@ private suspend fun tile(ctx:Context,uri:String,h:Header,v:ViewMap,s:IntSize):Ti
     }
 }
 
-@Composable private fun Stage(p:LensPhoto,rev:Long,look:Look,move:(Look)->Unit,modifier:Modifier=Modifier,tap:()->Unit={},flick:(Int)->Unit={},up:()->Unit={}){
+@Composable private fun Stage(p:LensPhoto,rev:Long,look:Look,move:(Look)->Unit,modifier:Modifier=Modifier,tap:()->Unit={},flick:(Int)->Unit={},up:()->Unit={},down:()->Unit={},previous:LensPhoto?=null,next:LensPhoto?=null,allowPage:Boolean=true){
     val ctx=LocalContext.current.applicationContext
-    val uri=p.detailUri?:p.previewUri
+    val blocked=availabilityLabel(p.members)
+    val uri=if(blocked!=null)null else p.detailUri?:p.previewUri
     var size by remember{mutableStateOf(IntSize(1,1))}
     val hi by produceState<Header?>(null,p.id,uri,rev){value=null;if(uri!=null)value=header(ctx,uri)}
     val bitmap by produceState<Bitmap?>(null,p.id,uri,rev){
         value=null
-        p.previewUri?.let{value=LensBitmaps.get(ctx,it,"$rev:"+p.id,384)}
+        if(blocked==null)p.previewUri?.let{value=LensBitmaps.get(ctx,it,"$rev:"+p.id,384)}
         if(uri!=null)LensBitmaps.get(ctx,uri,"$rev:"+p.id,1536)?.let{value=it}
     }
     val h=hi?:bitmap?.let{Header(it.width,it.height,1,false)}?:Header(720,480,1,false)
@@ -105,25 +110,42 @@ private suspend fun tile(ctx:Context,uri:String,h:Header,v:ViewMap,s:IntSize):Ti
         if(uri!=null&&hi!=null&&h.jpeg&&look.z>1.03f&&size.width>1) { delay(65);value=tile(ctx,uri,h,map,size) }
     }
     val currentLook by rememberUpdatedState(look);val setLook by rememberUpdatedState(move)
-    val tapped by rememberUpdatedState(tap);val swiped by rememberUpdatedState(flick);val info by rememberUpdatedState(up)
+    val tapped by rememberUpdatedState(tap);val swiped by rememberUpdatedState(flick);val info by rememberUpdatedState(up);val exit by rememberUpdatedState(down)
+    val scope=rememberCoroutineScope();val saver=I.saver
+    var slideX by remember(p.id){mutableFloatStateOf(0f)};var slideY by remember(p.id){mutableFloatStateOf(0f)}
+    var rebound by remember{mutableStateOf<Job?>(null)}
+    fun settle(){
+        rebound?.cancel()
+        if(saver||!android.animation.ValueAnimator.areAnimatorsEnabled()){slideX=0f;slideY=0f;return}
+        val x=slideX;val y=slideY
+        rebound=scope.launch{val start=withFrameNanos{it};var elapsed=0f
+            while(elapsed<1f){elapsed=withFrameNanos{((it-start)/145_000_000f).coerceIn(0f,1f)};val f=(1f-elapsed)*(1f-elapsed);slideX=x*f;slideY=y*f}
+            slideX=0f;slideY=0f
+        }
+    }
+    DisposableEffect(p.id){onDispose{rebound?.cancel()}}
     Box(modifier.background(Color(0xff0a0d0e)).onSizeChanged{size=it}
-        .semantics{contentDescription=p.name+"，"+p.previewLabel}
+        .semantics{contentDescription=p.name+"，"+p.previewLabel;customActions=listOf(CustomAccessibilityAction("显示或隐藏工具栏"){tapped();true})}
         .pointerInput(p.id,h,size){
             detectTapGestures(onTap={tapped()},onDoubleTap={pt->
                 val v=currentLook
                 if(v.z>1.01f)setLook(Look()) else {
                     val r=viewMap(h,size,Look()).orientedRect
                     val native=if(hi!=null)1f/viewMap(h,size,Look()).scale else 2f
-                    setLook(Look(native.coerceIn(1.1f,16f),((pt.x-r.left)/r.width()).coerceIn(0f,1f),((pt.y-r.top)/r.height()).coerceIn(0f,1f)))
+                    val z=native.coerceIn(1.1f,16f)
+                    val map2=viewMap(h,size,Look(z))
+                    setLook(Look(z,focalCenter(((pt.x-r.left)/r.width()).coerceIn(0f,1f),pt.x,h.ow*map2.scale,size.width.toFloat()),focalCenter(((pt.y-r.top)/r.height()).coerceIn(0f,1f),pt.y,h.oh*map2.scale,size.height.toFloat())))
                 }
             })
         }.pointerInput(p.id,h,size){
             awaitEachGesture {
                 awaitFirstDown(requireUnconsumed=false)
-                var v=currentLook;var dx=0f;var dy=0f;var multi=false
+                rebound?.cancel();slideX=0f;slideY=0f
+                var v=currentLook;var dx=0f;var dy=0f;var multi=false;var axis=0
+                val startedZoom=v.z>1.01f
                 do{
                     val e=awaitPointerEvent(); val pan=e.calculatePan(); val delta=e.calculateZoom()
-                    if(e.changes.count{it.pressed}>=2)multi=true
+                    if(e.changes.count{it.pressed}>=2){multi=true;slideX=0f;slideY=0f}
                     if(multi || v.z>1.01f) {
                         val old=viewMap(h,size,v);val z=(v.z*delta).coerceIn(1f,16f)
                         val centroid=e.calculateCentroid(useCurrent=true)
@@ -135,12 +157,33 @@ private suspend fun tile(ctx:Context,uri:String,h:Header,v:ViewMap,s:IntSize):Ti
                             v=if(z<=1.01f)Look() else Look(z,center(x,centroid.x,h.ow*next.scale,size.width),center(y,centroid.y,h.oh*next.scale,size.height))
                             setLook(v);e.changes.forEach{it.consume()}
                         }
-                    }else{dx+=pan.x;dy+=pan.y;if(abs(dx)>viewConfiguration.touchSlop||abs(dy)>viewConfiguration.touchSlop)e.changes.forEach{it.consume()}}
+                    }else if(allowPage){
+                        dx+=pan.x;dy+=pan.y
+                        if(axis==0&&(abs(dx)>viewConfiguration.touchSlop||abs(dy)>viewConfiguration.touchSlop)) axis=if(abs(dx)>abs(dy)*1.2f)1 else if(abs(dy)>abs(dx)*1.2f)2 else 0
+                        if(axis!=0){
+                            if(axis==1)slideX=if((dx<0&&next==null)||(dx>0&&previous==null))dx*.22f else dx.coerceIn(-size.width.toFloat(),size.width.toFloat())
+                            else slideY=if(dy>0)dy*.72f else dy*.22f
+                            e.changes.forEach{it.consume()}
+                        }
+                    }
                 }while(e.changes.any{it.pressed})
-                if(!multi&&v.z<=1.01f){val t=62.dp.toPx();if(abs(dx)>t && abs(dx)>abs(dy)*1.3f)swiped(if(dx<0)1 else -1) else if(dy < -t && abs(dy)>abs(dx)*1.4f)info()}
+                if(allowPage&&!multi&&!startedZoom&&v.z<=1.01f){
+                    val threshold=max(52.dp.toPx(),size.width*.22f)
+                    when{
+                        axis==1&&abs(dx)>threshold&&((dx<0&&next!=null)||(dx>0&&previous!=null))->{slideX=0f;slideY=0f;swiped(if(dx<0)1 else -1)}
+                        axis==2&&dy < -64.dp.toPx()->{slideX=0f;slideY=0f;info()}
+                        axis==2&&dy > 96.dp.toPx()->{slideX=0f;slideY=0f;exit()}
+                        else->settle()
+                    }
+                }else settle()
             }
         }){
-        if(bitmap!=null){
+        if(allowPage && abs(slideX)>2f){
+            val adjacent=if(slideX<0)next else previous
+            if(adjacent!=null&&!adjacent.isVideo)ShotImage(adjacent,"$rev:"+adjacent.id,Modifier.fillMaxSize().graphicsLayer{translationX=slideX+if(slideX<0)size.width.toFloat() else -size.width.toFloat()},fit=true)
+        }
+        Box(Modifier.fillMaxSize().graphicsLayer{translationX=slideX;translationY=slideY}){
+        if(bitmap!=null && uri!=null){
             Canvas(Modifier.fillMaxSize()){drawIntoCanvas { can->
                 val n=can.nativeCanvas;val paint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
                 bitmap?.let{n.drawBitmap(it,null,map.orientedRect,paint)}
@@ -148,44 +191,48 @@ private suspend fun tile(ctx:Context,uri:String,h:Header,v:ViewMap,s:IntSize):Ti
             }}
         }else if(p.demoArt!=null){
             Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){DemoLandscape(p.demoArt,Modifier.fillMaxWidth().aspectRatio(1.5f).graphicsLayer{scaleX=look.z;scaleY=look.z;translationX=(.5f-look.x)*size.width*look.z;translationY=(.5f-look.y)*size.height*look.z})}
-        }else Text(if(uri==null)"暂无可用预览" else "正在读取或暂无可解码预览",Modifier.align(Alignment.Center),color=Color.LightGray,fontSize=14.sp)
+        }else Text(blocked?:if(uri==null)"暂无可用预览" else "正在读取或暂无可解码预览",Modifier.align(Alignment.Center),color=Color.LightGray,fontSize=14.sp) 
+        }
     }
 }
 
-@Composable internal fun PhotoViewer(p:LensPhoto,rev:Long,camera:Boolean,canDetail:Boolean,back:()->Unit,shift:(Int)->Unit,info:()->Unit,action:(String)->Unit,canPlay:Boolean=true,index:Int=0,count:Int=1){
-    var shown by remember{mutableStateOf(true)}
+@Composable internal fun PhotoViewer(p:LensPhoto,rev:Long,camera:Boolean,canDetail:Boolean,back:()->Unit,shift:(Int)->Unit,info:()->Unit,action:(ViewerAction)->Unit,canPlay:Boolean=true,index:Int=0,count:Int=1,previous:LensPhoto?=null,next:LensPhoto?=null){
+    var shown by remember(p.isVideo){mutableStateOf(true)}
+    val ctx=LocalContext.current
+    val accessibility=ctx.getSystemService(Context.ACCESSIBILITY_SERVICE) as? android.view.accessibility.AccessibilityManager
+    val alwaysShow=accessibility?.isTouchExplorationEnabled==true
     var look by remember(p.id,rev){mutableStateOf(Look())}
     CompositionLocalProvider(LocalInk provides palette(true,I.saver)){
         Box(Modifier.fillMaxSize()){
-            if(p.isVideo) Column(Modifier.fillMaxSize().background(Color(0xff0a0d0e)).padding(20.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
+            if(p.isVideo) Column(Modifier.fillMaxSize().background(Color(0xff101012)).pointerInput(p.id){var x=0f;var y=0f;detectDragGestures(onDragStart={x=0f;y=0f},onDrag={ev,delta->x+=delta.x;y+=delta.y;ev.consume()},onDragEnd={if(abs(x)>size.width*.22f&&abs(x)>abs(y)*1.3f){if(x<0&&next!=null)shift(1)else if(x>0&&previous!=null)shift(-1)}else if(y>96.dp.toPx()&&abs(y)>abs(x)*1.4f)back()})}.padding(20.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
                 Glyph("play",I.accent,Modifier.size(44.dp))
                 Spacer(Modifier.height(12.dp));Text(p.name,color=I.fg,fontSize=16.sp,maxLines=2)
                 Text(SizeText(p.members.firstOrNull{it.format==Format.VIDEO}?.bytes),Modifier.padding(8.dp),color=I.sub)
                 Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                    if(canPlay)videoActions(p).forEach{proxy->Act(if(proxy)"播放代理" else "播放原片",{action(if(proxy)"proxy" else "play")},primary=proxy||!p.proxyAvailable)} else Act("保存后到本地播放",{action("download")},primary=true)
+                    if(canPlay)videoActions(p).forEach{proxy->Act(if(proxy)"播放代理" else "播放原片",{action(if(proxy)ViewerAction.PROXY else ViewerAction.PLAY)},primary=proxy||!p.proxyAvailable)} else Act("保存后到本地播放",{action(ViewerAction.DOWNLOAD)},primary=true)
                 }
-            }else Stage(p,rev,look,{look=it},Modifier.fillMaxSize(),{shown=!shown},shift,info)
-            if(shown){
+            }else Stage(p,rev,look,{look=it},Modifier.fillMaxSize(),{if(!alwaysShow)shown=!shown},shift,info,back,previous,next)
+            if(shown||alwaysShow||p.isVideo){
                 Glass(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(8.dp),18){Row(verticalAlignment=Alignment.CenterVertically){
-                    IconAct("back","返回",back);Column(Modifier.weight(1f)){Text(p.name,color=I.fg,fontSize=14.sp,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis);Text((index+1).toString()+" / "+count+"  ·  "+p.previewLabel,color=I.sub,fontSize=12.sp,maxLines=1)};IconAct("info","文件信息",info)
+                    IconAct("back","返回",back);Column(Modifier.weight(1f)){Text(dateTitle(p.date),color=I.fg,fontSize=16.sp,fontWeight=androidx.compose.ui.text.font.FontWeight.SemiBold,maxLines=1);Text((index+1).toString()+" / "+count+"  ·  "+p.previewLabel,color=I.sub,fontSize=12.sp,maxLines=1)};IconAct("info","文件信息",info)
                 }}
                 Column(Modifier.align(Alignment.BottomCenter).widthIn(max=530.dp).fillMaxWidth().padding(12.dp),horizontalAlignment=Alignment.CenterHorizontally){
-                    if(canDetail)Act("读取高清 JPEG",{action("detail")},modifier=Modifier.padding(bottom=6.dp))
+                    if(canDetail)Act("读取高清 JPEG",{action(ViewerAction.DETAIL)},modifier=Modifier.padding(bottom=6.dp))
                     BoxWithConstraints(Modifier.fillMaxWidth()){
                     val compact=maxWidth<335.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale>=1.3f
                     Glass(radius=28){
                         Row(Modifier.fillMaxWidth().padding(horizontal=5.dp,vertical=5.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(1.dp)){
                             if(!compact)IconAct("back","上一张",{shift(-1)},Modifier.weight(1f),enabled=index>0,caption=true)
-                            if(camera)IconAct("download","下载",{action("download")},Modifier.weight(1f),caption=true)
-                            IconAct("heart","收藏",{action("favorite")},Modifier.weight(1f),selected=p.favorite,caption=true)
-                            IconAct("share","分享",{action("share")},Modifier.weight(1f),caption=true)
+                            if(camera)IconAct("download","保存",{action(ViewerAction.DOWNLOAD)},Modifier.weight(1f),caption=true)
+                            IconAct("heart","收藏",{action(ViewerAction.FAVORITE)},Modifier.weight(1f),selected=p.favorite,caption=true)
+                            IconAct("share","分享",{action(ViewerAction.SHARE)},Modifier.weight(1f),caption=true)
                             Box(Modifier.weight(1f)){
                                 var more by remember { mutableStateOf(false) }
                                 IconAct("more","更多",{more=true},Modifier.fillMaxWidth(),caption=true)
                                 DropdownMenu(expanded=more,onDismissRequest={more=false}){
                                     if(compact){DropdownMenuItem(text={Text("上一张")},enabled=index>0,onClick={more=false;shift(-1)});DropdownMenuItem(text={Text("下一张")},enabled=index+1<count,onClick={more=false;shift(1)})}
                                     if(!p.isVideo)DropdownMenuItem(text={Text(if(look.z>1.01f)"适屏" else "放大")},onClick={more=false;look=if(look.z>1.01f)Look() else Look(2f)})
-                                    DropdownMenuItem(text={Text("删除文件")},enabled=!camera||p.members.any{it.deleteAllowed},onClick={more=false;action("delete")})
+                                    DropdownMenuItem(text={Text("删除文件")},enabled=p.members.any{it.deleteAllowed&&it.readable},onClick={more=false;action(ViewerAction.DELETE)})
                                 }
                             }
                             if(!compact)IconAct("next","下一张",{shift(1)},Modifier.weight(1f),enabled=index+1<count,caption=true)
@@ -206,7 +253,7 @@ private suspend fun tile(ctx:Context,uri:String,h:Header,v:ViewMap,s:IntSize):Ti
             if(ps.size==2)BoxWithConstraints(Modifier.fillMaxSize()){
                 val pane:@Composable (Int,Modifier)->Unit={index,mod->
                     val p=ps[index]
-                    Box(mod){Stage(p,rev,if(index==0)a else b,{pos->if(index==0||linked)a=pos;if(index==1||linked)b=pos},Modifier.fillMaxSize())
+                    Box(mod){Stage(p,rev,if(index==0)a else b,{pos->if(index==0||linked)a=pos;if(index==1||linked)b=pos},Modifier.fillMaxSize(),allowPage=false)
                         Text(p.name+" · "+p.previewLabel,Modifier.align(Alignment.BottomStart).background(Color.Black.copy(alpha=.68f)).padding(5.dp),fontSize=11.sp,color=Color.White)}
                 }
                 if(maxWidth>maxHeight) Row{pane(0,Modifier.weight(1f).fillMaxHeight());pane(1,Modifier.weight(1f).fillMaxHeight())}

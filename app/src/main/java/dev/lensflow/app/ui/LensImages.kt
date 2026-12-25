@@ -15,6 +15,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -85,17 +86,20 @@ internal object LensBitmaps {
 
 @Composable internal fun ShotImage(photo:LensPhoto, imageKey:String, modifier:Modifier=Modifier,detail:Boolean=false, fit:Boolean=false) {
     val ctx=LocalContext.current.applicationContext
-    val uri=if(detail) photo.detailUri?:photo.previewUri else photo.previewUri
-    val px=if(detail)1536 else 384
+    val blocked=availabilityLabel(photo.members)
+    val uri=if(blocked!=null)null else if(detail) photo.detailUri?:photo.previewUri else photo.previewUri
+    var measured by remember{mutableIntStateOf(384)}
+    val px=if(detail)1536 else measured
+    val sized=modifier.onSizeChanged{measured=previewBucket(max(it.width,it.height))}
     val bmp by produceState<Bitmap?>(null,uri,imageKey,px) {
         value=null
         if(uri!=null) value=LensBitmaps.get(ctx,uri,imageKey,px)
     }
-    if(bmp!=null) Image(bmp!!.asImageBitmap(),photo.name,modifier,contentScale=if(fit)ContentScale.Fit else ContentScale.Crop)
-    else if(photo.demoArt!=null) DemoLandscape(photo.demoArt,modifier)
-    else Box(modifier.background(Color(0xff283031)),contentAlignment=Alignment.Center){
+    if(bmp!=null && uri!=null) Image(bmp!!.asImageBitmap(),null,sized,contentScale=if(fit)ContentScale.Fit else ContentScale.Crop)
+    else if(photo.demoArt!=null) DemoLandscape(photo.demoArt,sized)
+    else Box(sized.background(Color(0xff28282f)),contentAlignment=Alignment.Center){
         Column(Modifier.padding(6.dp),horizontalAlignment=Alignment.CenterHorizontally){
-            Text(if(photo.members.any{it.format==Format.RAW})"RAW · 无预览" else "无预览",color=Color.White.copy(alpha=.72f),fontSize=11.sp,textAlign=TextAlign.Center,maxLines=1,overflow=TextOverflow.Ellipsis)
+            Text(blocked?:if(photo.members.any{it.format==Format.RAW})"RAW · 无预览" else "无预览",color=Color.White.copy(alpha=.72f),fontSize=11.sp,textAlign=TextAlign.Center,maxLines=1,overflow=TextOverflow.Ellipsis)
             Text(photo.name,color=Color.White,fontSize=11.sp,textAlign=TextAlign.Center,maxLines=2,overflow=TextOverflow.Ellipsis)
         }
     }
