@@ -336,7 +336,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         val rows=book.all();val awaiting=rows.filter{it.state in setOf(dev.lensflow.core.JobState.QUEUED,dev.lensflow.core.JobState.NEEDS_RECONCILE)}.takeLast(50)
         val recentBatch=rows.filter{it.state==dev.lensflow.core.JobState.DONE&&it.batchId!=null}.maxByOrNull{it.completedAtMs?:0L}?.batchId
         val recent=recentBatch?.let{bid->rows.filter{it.batchId==bid&&it.state==dev.lensflow.core.JobState.DONE}.mapNotNull{publisher.publishedFor(it.publishedReceiptId?:it.id)?.id}.toSet().takeIf{it.isNotEmpty()}?.let{LensSavedBatch(bid.toString(),it,it.size)}}
-        ui{if(awaiting.isNotEmpty()||recent!=null)state=state.copy(lastSavedBatch=recent,transfers=awaiting.groupBy{it.batchId?:it.id}.map{(batch,items)->LensTransfer(batch.toString(),"上次传输 · ${items.size} 个文件",if(items.any{it.state==dev.lensflow.core.JobState.NEEDS_RECONCILE})"需核对是否已保存" else "未执行；重新连接并明确选择",0,null,canReconcile=items.any{it.state==dev.lensflow.core.JobState.NEEDS_RECONCILE})}+state.transfers)
+        ui{if(awaiting.isNotEmpty()||recent!=null)state=state.copy(lastSavedBatch=state.lastSavedBatch?:recent,transfers=awaiting.groupBy{it.batchId?:it.id}.map{(batch,items)->LensTransfer(batch.toString(),"上次传输 · ${items.size} 个文件",if(items.any{it.state==dev.lensflow.core.JobState.NEEDS_RECONCILE})"需核对是否已保存" else "未执行；重新连接并明确选择",0,null,canReconcile=items.any{it.state==dev.lensflow.core.JobState.NEEDS_RECONCILE})}+state.transfers)
 
         if(state.cameraFamily==CameraFamily.CANON_R50 && sessionGeneration.get()==0L && state.camera.isEmpty()){offlineCursor=offlinePage.nextPosition;offlineRevision=offlinePage.snapshotRevision;state=state.copy(camera=offline.map { p->p.copy(favorite=p.id in favorites()) },aceHasMore=offlineCursor!=null)}
         if(interrupted>0)say("有 $interrupted 项保存结果需核对，未自动重试。")
@@ -349,6 +349,34 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         val label=when(access){MediaAvailability.NEEDS_PERMISSION->"需要重新授权目录";MediaAvailability.CHANGED->"文件缺失或已变化";MediaAvailability.CHECKING->"待检查访问权限";else->if(fmt==Format.RAW)"RAW 原始文件 · 无预览" else "本地文件"}
         val image=p.uri.toString().takeIf{readable&&(fmt==Format.JPEG||fmt==Format.OTHER)}
         return LensPhoto(p.id,p.name,listOf(member),date=p.createdAtMs?.let{day(it)}?:"日期未知",previewUri=image,detailUri=image,previewLabel=label,favorite=p.id in marks,origin=when(p.origin){"derivative"->LocalOrigin.DERIVATIVE;"import","ace-directory"->LocalOrigin.IMPORT;"ace-wifi","camera"->LocalOrigin.CAMERA_DOWNLOAD;else->LocalOrigin.UNKNOWN},info=info)
+    }
+    private fun localPairRows(rows:List<LensPhoto>):List<LensPhoto>{
+        val byId=rows.associateBy{it.id};val seen=HashSet<String>()
+        return buildList{
+            for(row in rows){
+                if(!seen.add(row.id))continue
+                val otherId=prefs.getString("pairedReceipt:"+row.id,null)
+                val other=otherId?.let(byId::get)
+                if(other!=null&&other.id !in seen&&prefs.getString("pairedReceipt:"+other.id,null)==row.id&&
+                    setOf(row.members.single().format,other.members.single().format)==setOf(Format.JPEG,Format.RAW)){
+                    seen.add(other.id)
+                    val jpeg=if(row.members.single().format==Format.JPEG)row else other
+                    val raw=if(jpeg===row)other else row
+                    add(jpeg.copy(members=jpeg.members+raw.members,favorite=jpeg.favorite||raw.favorite,info=jpeg.info+("原件关系" to "JPEG + RAW · 已保存成员")))
+                }else add(row)
+            }
+        }
+    }
+    private fun refreshLocalRow(row:LensPhoto,all:Map<String,PublishedPhoto>,access:Map<String,MediaAvailability>,marks:Set<String>):LensPhoto{
+        val single=row.members.mapNotNull{m->all[m.id]?.let{presentLocal(it,access[m.id]?:MediaAvailability.CHECKING,all,marks)}}
+        return localPairRows(single).firstOrNull{it.id==row.id}?:row
+    }
+    private fun splitLocalPair(memberId:String):Boolean{
+        val row=state.local.firstOrNull{it.members.size==2&&it.members.any{m->m.id==memberId}}?:return false
+        val editor=prefs.edit();row.members.forEach{editor.remove("pairedReceipt:"+it.id)};editor.apply()
+        // Only association metadata changes. Both actual receipt rows and media remain intact.
+        loadedLibraryRevision=-1L;reloadLocal();say("已拆分本地原件关系，文件未移动或删除")
+        return true
     }
     fun reloadLocal(){
         if(stop.get())return
@@ -368,7 +396,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
             }
             if(previous.isEmpty()){
                 val initial=all.toMap();val rows=initial.values.map{presentLocal(it,MediaAvailability.CHECKING,initial,favorites())}
-                ui{if(localGen.get()==gen){libraryReceipts=initial;copies=emptyMap();state=state.copy(local=rows,localLoading=true);pumpLocalChecks()}}
+                ui{if(localGen.get()==gen){libraryReceipts=initial;copies=emptyMap();state=state.copy(local=localPairRows(rows),localLoading=true);pumpLocalChecks()}}
             }
             // First-screen metadata is available even while additional receipt pages are being read.
             // Visible provider I/O is dispatched to a separate, single-worker queue.
@@ -386,8 +414,8 @@ internal class LensController(private val act:MainActivity,private val pick:()->
             ui{if(localGen.get()==gen){
                 libraryReceipts=snapshot;loadedLibraryRevision=stableRevision
                 copies=snapshot.filterKeys{access[it]==MediaAvailability.AVAILABLE}
-                val stable=rows.map{row->val current=access[row.id]?:MediaAvailability.CHECKING
-                    if(row.members.first().availability==current)row else presentLocal(snapshot.getValue(row.id),current,snapshot,marks)}
+                val stable=localPairRows(rows.map{row->val current=access[row.id]?:MediaAvailability.CHECKING
+                    if(row.members.first().availability==current)row else presentLocal(snapshot.getValue(row.id),current,snapshot,marks)})
                 val changed=state.local.map{it.id}!=stable.map{it.id}
                 val imported=pendingImportedIds.filter{snapshot[it]?.origin=="derivative"}.toSet();pendingImportedIds=emptySet()
                 state=state.copy(local=stable,localLoading=false,localRevision=state.localRevision+(if(changed)1 else 0),
@@ -426,7 +454,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
                         val byId=known.associate{it.first.id to it.second}
                         val next=copies.toMutableMap();known.forEach{(p,status)->if(status==MediaAvailability.AVAILABLE)next[p.id]=p else next.remove(p.id)}
                         copies=next.toMap();val marks=favorites()
-                        state=state.copy(local=state.local.map{p->byId[p.id]?.let{presentLocal(current.getValue(p.id),it,current,marks)}?:p})
+                        state=state.copy(local=state.local.map{p->if(p.members.any{it.id in byId})refreshLocalRow(p,current,access,marks)else p})
                     }
                     pumpLocalChecks()
                 }
@@ -774,8 +802,9 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         val job=LensTransfer(uuid,"原图 · ${batch.size} 个文件","前台传输",0,total,canCancel=true)
         state=state.copy(transfers=(listOf(job)+state.transfers).take(100))
         val known=copies
+        val selectedPairs=state.camera.mapNotNull{p->p.members.map{it.id}.takeIf{it.size==2&&it.all{member->member in ids}}}
         val execute:(TransferProgress?)->Unit={ fg ->
-            val finished=mutableListOf<String>();val publishedIds=linkedSetOf<String>();var bytes=0L;var reportAt=0L;val startTime=SystemClock.elapsedRealtime()
+            val finished=mutableListOf<String>();val publishedIds=linkedSetOf<String>();val receiptByMember=HashMap<String,String>();var bytes=0L;var reportAt=0L;val startTime=SystemClock.elapsedRealtime()
             fun update(status:String,n:Long,isEnd:Boolean=false,retry:Boolean=false){fg?.report(if(total==null)n else n.coerceAtMost(total),total);ui{
                 val dt=(SystemClock.elapsedRealtime()-startTime).coerceAtLeast(1)
                 val speed=if(n>0)n*1000/dt else 0
@@ -793,7 +822,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
                     if(rec.state!=dev.lensflow.core.JobState.QUEUED){uncertain=true;error("存在未核对任务")}
                     book.start(rec.id,a);running=rec
                     val id=assetId(a);val previous=saved[id]?.let{known[it]};val matches=previous!=null && dev.lensflow.core.canReuseOriginalDigest(a,previous.sha256) && sameDestination(previous,target,day(a.capturedAtMs)) && src.stat(a.ref)==a && verifyLocal(previous,::abort)
-                    if(matches){val p=requireNotNull(previous);book.record(rec.id,dev.lensflow.core.TransferResult.Saved(p.uri.toString(),p.bytes,p.sha256,dev.lensflow.core.Proof.LENGTH_AND_LOCAL_READBACK),UUID.fromString(p.id));running=null;finished.add(id);publishedIds.add(p.id);bytes+=p.bytes;continue}
+                    if(matches){val p=requireNotNull(previous);book.record(rec.id,dev.lensflow.core.TransferResult.Saved(p.uri.toString(),p.bytes,p.sha256,dev.lensflow.core.Proof.LENGTH_AND_LOCAL_READBACK),UUID.fromString(p.id));running=null;finished.add(id);publishedIds.add(p.id);receiptByMember[id]=p.id;bytes+=p.bytes;continue}
                     var lastFileBytes=0L
                     val p=if(src is AceDirectorySession || src is AceWirelessReadPort)publisher.publishCameraOriginal(a,src,mime(a),day(a.capturedAtMs),target,rec.id,::abort,{n->
                         lastFileBytes=maxOf(lastFileBytes,n);val now=SystemClock.elapsedRealtime();if(now-reportAt>=180){reportAt=now;update("正在保存 "+a.name,bytes+n)}
@@ -806,7 +835,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
                     dev.lensflow.core.finishPublished { book.record(rec.id,dev.lensflow.core.TransferResult.Saved(p.uri.toString(),p.bytes,p.sha256,if(p.sourceVerified)dev.lensflow.core.Proof.SOURCE_MATCH else dev.lensflow.core.Proof.LENGTH_AND_LOCAL_READBACK),UUID.fromString(p.id)) };running=null;publishedBeforeLedger=false
                     if(valid(g))saved[id]=p.id
                     rememberSaved(a,p)
-                    finished.add(id);publishedIds.add(p.id);bytes+=p.bytes;update("已保存 ${finished.size}/${batch.size}",bytes)
+                    finished.add(id);publishedIds.add(p.id);receiptByMember[id]=p.id;bytes+=p.bytes;update("已保存 ${finished.size}/${batch.size}",bytes)
                 }
                 update("已完成 ${finished.size} 个文件",bytes,true)
             }catch(e:Exception){
@@ -816,7 +845,10 @@ internal class LensController(private val act:MainActivity,private val pick:()->
                 val remaining=ids.distinct()-finished.toSet()
                 ui{if(valid(g)&&!uncertain)retryGroup[uuid]=remaining}
                 update(if(uncertain)"结果需核对，禁止自动重试" else if(abort())"已中止；已保存 ${finished.size} 个" else "部分完成 ${finished.size}/${batch.size}："+(e.message?:"失败"),bytes,true,!uncertain&&valid(g)&&remaining.isNotEmpty())
-            }finally{members.forEach{sandbox?.setBusy(it,false)};cancellation.remove(uuid,cancel);ownedTransfers.remove(uuid);visibleOnly.remove(uuid);ui{if(publishedIds.isNotEmpty())state=state.copy(lastSavedBatch=LensSavedBatch(uuid,publishedIds.toSet(),publishedIds.size));reloadLocal();if(valid(g))refreshSavedLabels()}}
+            }finally{
+                // Preserve only groups whose two actual members were both selected and have receipts.
+                val pairs=prefs.edit();selectedPairs.forEach{pair->val x=receiptByMember[pair[0]];val y=receiptByMember[pair[1]];if(x!=null&&y!=null&&x!=y){pairs.putString("pairedReceipt:$x",y);pairs.putString("pairedReceipt:$y",x)}};pairs.apply()
+                members.forEach{sandbox?.setBusy(it,false)};cancellation.remove(uuid,cancel);ownedTransfers.remove(uuid);visibleOnly.remove(uuid);ui{if(publishedIds.isNotEmpty())state=state.copy(lastSavedBatch=LensSavedBatch(uuid,publishedIds.toSet(),publishedIds.size));reloadLocal();if(valid(g))refreshSavedLabels()}}
         }
         fun foreground(){visibleOnly.add(uuid);work{execute(null)}}
         val device=usbKey?.let{runCatching{UsbCameraHost(app).authorizedDevice(it)}.getOrNull()}
@@ -974,7 +1006,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         is LensAction.VisibleCameraPreviews->visiblePreviews(e.photoIds,e.focusedPhotoId)
         is LensAction.QueryShareTargets->queryShareTargets(e.source,e.memberIds)
         is LensAction.ConfirmPair->changePair(e.firstMemberId,e.secondMemberId)
-        is LensAction.SplitPair->changePair(e.memberId,null)
+        is LensAction.SplitPair->if(!splitLocalPair(e.memberId))changePair(e.memberId,null)
         LensAction.PickAceDirectory->pickAce()
         LensAction.MoreAce->moreCamera()
         is LensAction.PlayLocalVideo->play(e)
