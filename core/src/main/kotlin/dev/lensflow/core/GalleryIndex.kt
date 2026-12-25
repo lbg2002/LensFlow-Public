@@ -20,7 +20,8 @@ class GalleryIndex {
         val removedShots:List<Shot>,
         val physicalCount:Int,
         /** Number of physical rows actually fed to pairAssets during this mutation. */
-        val repairedPhysicalRows:Int
+        val repairedPhysicalRows:Int,
+        val affected:List<Shot> = changed
     )
     private data class Dir(val epoch:Epoch,val storage:String,val folder:String)
     private data class Bucket(val dir:Dir,val capture:Boolean,val value:String)
@@ -114,7 +115,7 @@ class GalleryIndex {
         val newByHead=rebuilt.associateBy{it.first}
         val removed=prior.values.filter { old->newByHead[old.first]?.shot!=old.shot }.map{it.shot}
         val changed=rebuilt.filter { row->prior[row.first]?.shot!=row.shot }.map{it.shot}
-        return Delta(removed.map{it.members.first().ref}.toSet(),changed,removed,nodes.size,subset.size)
+        return Delta(removed.map{it.members.first().ref}.toSet(),changed,removed,nodes.size,subset.size,rebuilt.map{it.shot})
     }
     /** Merge one page. A repeated identical page does no repair; a replacement revision invalidates
      * its old presentation and returns the actual old Asset in removedShots. */
