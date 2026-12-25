@@ -429,7 +429,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
                 val changed=state.local.map{it.id}!=stable.map{it.id}
                 val imported=pendingImportedIds.filter{snapshot[it]?.origin=="derivative"}.toSet();pendingImportedIds=emptySet()
                 state=state.copy(local=stable,localLoading=false,localRevision=state.localRevision+(if(changed)1 else 0),
-                    lastSavedBatch=if(imported.isNotEmpty())LensSavedBatch("imported-"+UUID.randomUUID(),imported,imported.size)else state.lastSavedBatch)
+                    lastSavedBatch=if(imported.isNotEmpty())LensSavedBatch("imported-"+UUID.randomUUID(),imported,imported.size,openOnArrival=true,isDerivative=true)else state.lastSavedBatch)
                 refreshSavedLabels();pumpLocalChecks()
             }}
         }catch(e:Exception){ui{if(localGen.get()==gen){state=state.copy(localLoading=false);say("本地目录暂不可读取，保留上次记录")}}}}
