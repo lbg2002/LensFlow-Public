@@ -373,7 +373,6 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     }
     private fun present(list:List<Asset>,isDemo:Boolean,wifi:Boolean=false,ace:AceDirectorySession?=null,wirelessAce:Boolean=false):List<LensPhoto> {
         val marks=favorites()
-        val byId=list.associateBy(::assetId)
         val candidates=dev.lensflow.core.weakPairCandidates(list)
         val candidateIds=candidates.flatMap{p->listOf(assetId(p.jpeg) to assetId(p.raw),assetId(p.raw) to assetId(p.jpeg))}.toMap()
         val manual=candidates.filter{manualPairs[assetId(it.jpeg)]==assetId(it.raw) && assetId(it.jpeg) !in splitPairs && assetId(it.raw) !in splitPairs}
@@ -552,7 +551,8 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         }catch(_:SecurityException){say("所选目录不能持续读写，请重新选择")}
     }
     fun importUris(uris:List<Uri>){if(uris.isEmpty())return;if(uris.size>32){say("单批最多导入 32 张");return}
-        work{var done=0;val publisher=pub();val failures=mutableListOf<String>();val destination=tree()
+        val destination=tree()
+        work{var done=0;val publisher=pub();val failures=mutableListOf<String>()
             for(uri in uris.distinct()){ if(stop.get())break
                 try{require(uri.scheme=="content" && uri.authority!=app.packageName+".files")
                     val display=app.contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE),null,null,null)?.use{c->
@@ -622,7 +622,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
                     },{update("本地回读校验 "+a.name,bytes+(a.bytes?:0))},wireless=src is AceWirelessReadPort)
                     else withVerifiedStage(a,src,::abort,{n->val now=SystemClock.elapsedRealtime();if(now-reportAt>=180){reportAt=now;update("正在读取 "+a.name,bytes+n)}}){f,digest->
                         val existing=known.values.firstOrNull{it.origin=="camera" && it.bytes==f.length() && it.sha256==digest && sameDestination(it,target,day(a.capturedAtMs)) && verifyLocal(it,::abort)}
-                        existing?:publisher.publish(a.name,mime(a),day(a.capturedAtMs),f.length(),a.sourceSha256,target,origin="camera",cancelled=::abort,jobId=rec.id){f.inputStream()}
+                        existing?:publisher.publishVerifiedCameraStage(a.name,mime(a),day(a.capturedAtMs),f,digest,a.sourceSha256,target,rec.id,::abort)
                     }
                     publishedBeforeLedger=true
                     dev.lensflow.core.finishPublished { book.record(rec.id,dev.lensflow.core.TransferResult.Saved(p.uri.toString(),p.bytes,p.sha256,if(p.sourceVerified)dev.lensflow.core.Proof.SOURCE_MATCH else dev.lensflow.core.Proof.LENGTH_AND_LOCAL_READBACK)) };running=null;publishedBeforeLedger=false
