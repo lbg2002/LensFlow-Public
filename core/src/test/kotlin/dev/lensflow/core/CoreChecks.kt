@@ -237,5 +237,34 @@ fun main(){
             check(runCatching{QueueBook(dir)}.isFailure)
         }finally{dir.deleteRecursively()}
     }
+    test("BOOK-03 old completed descriptors reclaimed; unresolved never evicted; batch preflight") {
+        val dir=java.nio.file.Files.createTempDirectory("lensflow-reclaim-").toFile()
+        try {
+            val b=QueueBook(dir,3)
+            val unresolved=b.enqueue(jpg,"needs");b.start(unresolved.id,jpg);b.record(unresolved.id,TransferResult.NeedsReconcile)
+            repeat(5){i->
+                val j=b.enqueue(jpg,"completed-$i");b.cancelQueued(j.id)
+            }
+            val fresh=QueueBook(dir,3)
+            check(fresh.all().size==3 && fresh.all().any{it.id==unresolved.id&&it.state==JobState.NEEDS_RECONCILE})
+            val group=fresh.enqueueBatch(listOf(jpg,raw),"new")
+            check(group.size==2 && group.map{it.batchId}.distinct().size==1 && group.first().batchId!=null)
+            check(runCatching{fresh.enqueueBatch(listOf(jpg,raw),"overfull")}.isFailure)
+            check(QueueBook(dir,3).all().size==3)
+        }finally{dir.deleteRecursively()}
+    }
+    test("BOOK-04 compatible old LFQ1 descriptors remain readable") {
+        val dir=java.nio.file.Files.createTempDirectory("lensflow-old-").toFile()
+        try {
+            val id=java.util.UUID.randomUUID()
+            java.io.DataOutputStream(java.io.File(dir,"$id.lfjob").outputStream()).use{o->
+                o.writeInt(0x4c465131)
+                listOf(epoch.cameraId,epoch.session,epoch.card,jpg.ref.storage,jpg.ref.folder,jpg.ref.locator,jpg.revision,"old",JobState.DONE.name).forEach(o::writeUTF)
+            }
+            val book=QueueBook(dir,1)
+            check(book.all().single().completedAtMs!=null)
+            check(book.enqueue(jpg,"new").state==JobState.QUEUED)
+        }finally{dir.deleteRecursively()}
+    }
     println("PASS: $checks synthetic JVM checks; no camera, Android, or third-party apps used.")
 }
