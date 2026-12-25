@@ -36,6 +36,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     private val main=Handler(Looper.getMainLooper())
     private val io=Executors.newSingleThreadExecutor()
     private val libraryIo=Executors.newSingleThreadExecutor()
+    private val libraryChecksIo=Executors.newSingleThreadExecutor()
     private val library=LibraryRepository(app)
     private val thumbs=ThreadPoolExecutor(1,1,20,TimeUnit.SECONDS,ArrayBlockingQueue(24),ThreadPoolExecutor.AbortPolicy())
     private val prefs=app.getSharedPreferences("preferences-v1",Context.MODE_PRIVATE)
@@ -49,7 +50,8 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     private var usbGrant:Closeable?=null
     private var usbKey:String?=null
     private val visibleOnly=ConcurrentHashMap.newKeySet<String>()
-    fun pauseForeground(){stopPreviewRequests(false);localTrashFence.invalidate();downloadCancel?.set(true);if(visibleOnly.isNotEmpty()){val a=aceSession;if(a!=null)Thread({a.cancelRead()},"LensFlow-pause-copy").start()};if(state.playback!=null)state=state.copy(playback=null);if(wifiResource.get()!=null||wifiForegroundAttempt||aceRadio!=null||aceLinking)reset();visibleOnly.forEach{cancellation[it]?.set(true)}}
+    fun resumeForeground(){if(!stop.get()&&reader!=null){visiblePreviews(visiblePreviewIds)}}
+    fun pauseForeground(){stopPreviewRequests(true);localTrashFence.invalidate();downloadCancel?.set(true);if(visibleOnly.isNotEmpty()){val a=aceSession;if(a!=null)Thread({a.cancelRead()},"LensFlow-pause-copy").start()};if(state.playback!=null)state=state.copy(playback=null);if(wifiResource.get()!=null||wifiForegroundAttempt||aceRadio!=null||aceLinking)reset();visibleOnly.forEach{cancellation[it]?.set(true)}}
     private var wifiForegroundAttempt=false
     private val wifiResource=java.util.concurrent.atomic.AtomicReference<Closeable?>(null)
     private var wifiSession:WifiAlbum?=null
@@ -154,13 +156,14 @@ internal class LensController(private val act:MainActivity,private val pick:()->
      * only; keep untouched row metadata and stable render IDs. Never infer missing rows from a partial page. */
     private fun mergePage(cache:PagePresentation,items:List<Asset>,wifi:Boolean=false,ace:AceDirectorySession?=null,radio:Boolean=false):List<LensPhoto>{
         val delta=cache.index.upsert(items)
+        items.forEach{cache.ids[it.ref]=assetId(it)}
         val impacted=(delta.removedShots+delta.affected).flatMap{it.members}.map(::assetId).toSet()
         impacted.mapNotNull{cache.owners[it]}.toSet().forEach{cache.photos.remove(it)}
         impacted.forEach{cache.owners.remove(it)}
         val affected=delta.affected.flatMap{it.members}.distinctBy{it.ref}
         present(affected,false,wifi,ace,radio).forEach{p->cache.photos[p.id]=p;p.members.forEach{m->cache.owners[m.id]=p.id}}
         return cache.index.shots().asSequence().flatMap{it.members.asSequence()}
-            .mapNotNull{cache.owners[assetId(it)]}.distinct().mapNotNull{cache.photos[it]}.toList()
+            .mapNotNull{cache.ids[it.ref]?.let(cache.owners::get)}.distinct().mapNotNull{cache.photos[it]}.toList()
     }
     private fun pageCamera(source:SourcePort,usbSource:UsbPhotoSession?,g:Long,first:Boolean=false){
         val paged=source as? dev.lensflow.core.PagedCameraCatalog?:return
@@ -188,13 +191,13 @@ internal class LensController(private val act:MainActivity,private val pick:()->
             aceRadio!=null->aceRadio?.let{radioPage(it,g)}
             aceSession!=null->aceSession?.let{acePage(it,g)}
             current is dev.lensflow.core.PagedCameraCatalog->pageCamera(current,usb,g)
-            offlineCursor!=null&&offlineRevision!=null->{
+            offlineCursor!=null&&offlineRevision!=null&&!state.connection.busy->{
                 val cursor=offlineCursor!!;val revision=offlineRevision!!
                 state=state.copy(connection=state.connection.copy(busy=true))
                 work{try{
                     val page=db.readPage(cursor,80,revision)
                     val photos=page.items.map{it.copy(previewUri=previewFiles.find(it.id)?.let{f->Uri.fromFile(f).toString()},favorite=it.id in favorites())}
-                    ui{if(valid(g)&&reader==null){offlineCursor=page.nextPosition;state=state.copy(camera=state.camera+photos,aceHasMore=offlineCursor!=null,connection=state.connection.copy(busy=false))}}
+                    ui{if(valid(g)&&reader==null&&offlineCursor==cursor&&offlineRevision==revision){offlineCursor=page.nextPosition;state=state.copy(camera=state.camera+photos,aceHasMore=offlineCursor!=null,connection=state.connection.copy(busy=false))}}
                 }catch(e:Exception){ui{if(valid(g)){offlineCursor=null;state=state.copy(aceHasMore=false,connection=state.connection.copy(busy=false));say("离线目录已更新，请重新连接")}}}}
             }
         }
@@ -269,6 +272,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     @Volatile private var copies=emptyMap<String,PublishedPhoto>()
     @Volatile private var libraryReceipts=emptyMap<String,PublishedPhoto>()
     private val checkedLocal=ConcurrentHashMap.newKeySet<String>()
+    @Volatile private var localAvailability=ConcurrentHashMap<String,MediaAvailability>()
     private val shareTargetEpoch=AtomicLong()
     private val localGen=AtomicLong()
     private val saved=ConcurrentHashMap<String,String>()
@@ -277,7 +281,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     private val cached=ConcurrentHashMap<String,String>()
     private class PagePresentation {
         val index=dev.lensflow.core.GalleryIndex()
-        val photos=HashMap<String,LensPhoto>();val owners=HashMap<String,String>()
+        val photos=HashMap<String,LensPhoto>();val owners=HashMap<String,String>();val ids=HashMap<dev.lensflow.core.Ref,String>()
     }
     @Volatile private var pagePresentation=PagePresentation()
     private var offlineCursor:Int?=null
@@ -346,45 +350,59 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         val gen=localGen.incrementAndGet()
         val previous=state.local
         val validate=if(previous.isEmpty())emptySet() else checkedLocal.toSet()
-        // Do not remove previous stable rows or change their IDs while provider metadata is loading.
-        // Old receipts may still be displayed, but an actual operation must revalidate the provider.
+        val access=ConcurrentHashMap<String,MediaAvailability>()
+        localAvailability=access;checkedLocal.clear()
         state=state.copy(localLoading=true)
         libraryIo.execute{try{
-            val all=linkedMapOf<String,PublishedPhoto>();var cursor:PublishCursor?=null
-            do{
+            val all=linkedMapOf<String,PublishedPhoto>()
+            var page=library.page(null,80)
+            page.items.forEach{all[it.id]=it}
+            if(previous.isEmpty()){
+                val initial=all.toMap();val rows=initial.values.map{presentLocal(it,MediaAvailability.CHECKING,initial,favorites())}
+                ui{if(localGen.get()==gen){libraryReceipts=initial;copies=emptyMap();state=state.copy(local=rows,localLoading=true)}}
+            }
+            // First-screen metadata is available even while additional receipt pages are being read.
+            // Visible provider I/O is dispatched to a separate, single-worker queue.
+            while(page.next!=null){
                 if(stop.get()||localGen.get()!=gen)return@execute
-                val page=library.page(cursor,80);page.items.forEach{all[it.id]=it};cursor=page.next
-            }while(cursor!=null)
-            val access=HashMap<String,MediaAvailability>()
-            val first=all.keys.take(80).toSet()
-            val required=(first+validate).take(160)
-            for(id in required){if(stop.get()||localGen.get()!=gen)return@execute;all[id]?.let{access[id]=library.inspect(it)}}
-            val marks=favorites()
-            val rows=all.values.map{presentLocal(it,access[it.id]?:MediaAvailability.CHECKING,all,marks)}
-            val readable=all.filterKeys{access[it]==MediaAvailability.AVAILABLE}
+                page=library.page(page.next,80);page.items.forEach{all[it.id]=it}
+            }
+            val required=(all.keys.take(24)+validate).distinct().take(80)
+            for(id in required){
+                if(stop.get()||localGen.get()!=gen)return@execute
+                if(checkedLocal.add(id))all[id]?.let{access[id]=library.inspect(it)}
+            }
+            val marks=favorites();val snapshot=all.toMap()
+            val rows=snapshot.values.map{presentLocal(it,access[it.id]?:MediaAvailability.CHECKING,snapshot,marks)}
             ui{if(localGen.get()==gen){
-                libraryReceipts=all.toMap();copies=readable;checkedLocal.clear();checkedLocal.addAll(access.keys)
-                val changed=state.local.map{it.id}!=rows.map{it.id}
-                state=state.copy(local=rows,localLoading=false,localRevision=state.localRevision+(if(changed)1 else 0))
+                libraryReceipts=snapshot
+                copies=snapshot.filterKeys{access[it]==MediaAvailability.AVAILABLE}
+                val stable=rows.map{row->val current=access[row.id]?:MediaAvailability.CHECKING
+                    if(row.members.first().availability==current)row else presentLocal(snapshot.getValue(row.id),current,snapshot,marks)}
+                val changed=state.local.map{it.id}!=stable.map{it.id}
+                state=state.copy(local=stable,localLoading=false,localRevision=state.localRevision+(if(changed)1 else 0))
                 refreshSavedLabels()
             }}
         }catch(e:Exception){ui{if(localGen.get()==gen){state=state.copy(localLoading=false);say("本地目录暂不可读取，保留上次记录")}}}}
     }
     private fun validateLocalVisibility(ids:List<String>){
-        if(stop.get()||state.localLoading)return
-        val g=localGen.get()
+        if(stop.get())return
+        val g=localGen.get();val access=localAvailability
         val selected=ids.distinct().take(80).filter{it in libraryReceipts && checkedLocal.add(it)}
         if(selected.isEmpty())return
-        // Bound remembered visible checks. A return from background rechecks the current window.
-        if(checkedLocal.size>240){checkedLocal.clear();checkedLocal.addAll(selected)}
+        // Bounded visible request history; no timer or continuous provider polling.
+        if(checkedLocal.size>240){checkedLocal.retainAll(selected.toSet());checkedLocal.addAll(selected)}
         val all=libraryReceipts
-        libraryIo.execute{
-            val result=selected.mapNotNull{id->all[id]?.let{it to library.inspect(it)}}
+        libraryChecksIo.execute{
+            val result=selected.mapNotNull{id->if(g!=localGen.get()||stop.get())null else all[id]?.let{it to library.inspect(it)}}
             ui{if(g==localGen.get()){
-                val byId=result.associate{it.first.id to it.second}
-                val next=copies.toMutableMap();result.forEach{(p,access)->if(access==MediaAvailability.AVAILABLE)next[p.id]=p else next.remove(p.id)}
+                val current=libraryReceipts
+                val known=result.filter{(p,_)->current[p.id]==p}
+                known.forEach{(p,status)->access[p.id]=status}
+                val byId=known.associate{it.first.id to it.second}
+                val next=copies.toMutableMap();known.forEach{(p,status)->if(status==MediaAvailability.AVAILABLE)next[p.id]=p else next.remove(p.id)}
                 copies=next.toMap();val marks=favorites()
-                state=state.copy(local=state.local.map{p->byId[p.id]?.let{presentLocal(all.getValue(p.id),it,all,marks)}?:p})
+                state=state.copy(local=state.local.map{p->byId[p.id]?.let{presentLocal(current.getValue(p.id),it,current,marks)}?:p})
             }}
         }
     }
@@ -535,7 +553,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     }
     private fun stopPreviewRequests(keep:Boolean){
         previewRetry?.let(main::removeCallbacks);previewRetry=null
-        previewSchedule.invalidate(keep)
+        previewSchedule.invalidate(keep);if(keep)previewSchedule.updateVisible(emptyList())
         if(!keep)visiblePreviewIds=emptyList()
     }
     private fun visiblePreviews(ids:List<String>,focused:String?=null){
@@ -938,7 +956,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         LensAction.ChooseDirectory->{repairOnly=false;treePicker()}
         LensAction.RepairDirectoryAccess->{if(cancellation.isNotEmpty())say("请先完成当前传输")else{repairOnly=true;treePicker()}}
         LensAction.ManageHistoricalDirectories->manageHistoricalDirectories()
-        LensAction.ClearCache->work{cacheEpoch.incrementAndGet();val hd=File(app.cacheDir,"lens-detail");hd.listFiles()?.filter{it.isFile&&it.canonicalFile.parentFile==hd.canonicalFile}?.forEach{it.delete()};previewFiles.clear();AndroidShare(app).cleanExpired(false);ui{cached.clear();stopPreviewRequests(true);state=state.copy(cameraPreviews=emptyMap(),camera=state.camera.map{p->p.copy(previewUri=p.detailUri?.takeUnless{it.startsWith("file:")},detailUri=p.detailUri?.takeUnless{it.startsWith("file:")})},cacheStatus="已清理缩略图；公开原图和有效分享不变");say("缓存已清理");pumpPreviews()}}
+        LensAction.ClearCache->work{cacheEpoch.incrementAndGet();val hd=File(app.cacheDir,"lens-detail");hd.listFiles()?.filter{it.isFile&&it.canonicalFile.parentFile==hd.canonicalFile}?.forEach{it.delete()};previewFiles.clear();AndroidShare(app).cleanExpired(false);ui{cached.clear();stopPreviewRequests(true);state=state.copy(cameraPreviews=emptyMap(),camera=state.camera.map{p->p.copy(previewUri=p.detailUri?.takeUnless{it.startsWith("file:")},detailUri=p.detailUri?.takeUnless{it.startsWith("file:")})},cacheStatus="已清理缩略图；公开原图和有效分享不变");say("缓存已清理");visiblePreviews(visiblePreviewIds)}}
         LensAction.CheckUpdate->checkRelease()
         LensAction.AcePrivacy->showAcePrivacy()
         LensAction.ClearStatus->state=state.copy(status=null)
@@ -1035,5 +1053,5 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         }
     }
     fun close(){stopPreviewRequests(false);aceConsentDialog?.dismiss();aceConsentDialog=null;downloadCancel?.set(true);stopAce();stopWifi();localTrashFence.invalidate();stop.set(true);sessions.invalidate();cancelOwnedTransfers();usbGrant?.close();val s=usb;usb=null
-        thumbs.shutdownNow();io.shutdownNow();libraryIo.shutdownNow();Thread({runCatching{s?.close()};runCatching{db.close()}},"LensFlow-close").start()}
+        thumbs.shutdownNow();io.shutdownNow();libraryIo.shutdownNow();libraryChecksIo.shutdownNow();Thread({runCatching{s?.close()};runCatching{db.close()}},"LensFlow-close").start()}
 }
