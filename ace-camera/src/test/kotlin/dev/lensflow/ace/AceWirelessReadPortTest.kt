@@ -5,14 +5,16 @@ import java.io.*
 
 class AceWirelessReadPortTest {
     class Fake(val rows:MutableList<WirelessObject>):AuthorizedAceWifi {
-        var on=true;var opened="";var canceled=false;var listed=0
+        var on=true;var opened="";var canceled=false;var listed=0;var lookups=0
+        var overrideLookup:WirelessObject?=null
+        var changeAfterOpen:WirelessObject?=null
         val bytes=byteArrayOf(0,1,2,3)
         var loss:(()->Unit)?=null
         override fun setOnLost(listener:(()->Unit)?){loss=listener}
         override fun requireCurrentSession(){if(!on)throw IOException("disconnected")}
         override fun list(start:Int,limit:Int)=WirelessListing(rows.drop(start).take(limit),rows.size).also{listed++}
-        override fun lookup(relativePath:String)=rows.firstOrNull{it.relativePath==relativePath}
-        override fun openOriginal(relativePath:String)=bytes.inputStream().also{opened=relativePath}
+        override fun lookup(relativePath:String)=(overrideLookup?:rows.firstOrNull{it.relativePath==relativePath}).also{lookups++}
+        override fun openOriginal(relativePath:String)=bytes.inputStream().also{opened=relativePath;changeAfterOpen?.let{overrideLookup=it}}
         override fun cancelRead(){canceled=true}
         override fun close(){on=false}
     }
@@ -39,6 +41,31 @@ class AceWirelessReadPortTest {
         var count=0;p.setOnLost{count++};f.loss?.invoke();f.loss?.invoke();assertEquals(1,count)
         assertThrows(InterruptedIOException::class.java){p.stat(a.ref)}
         p.close();assertNull(f.loss)
+    }
+    private class MemoryStage:dev.lensflow.core.PendingStage {
+        val buffer=ByteArrayOutputStream();var published=false;var abandoned=false
+        override fun openWrite():OutputStream=buffer
+        override fun openRead():InputStream=buffer.toByteArray().inputStream()
+        override fun publish():String {published=true;return "test:saved"}
+        override fun abandon(){abandoned=true}
+    }
+    @Test fun transferUsesExactlyTwoMetadataLookupsAndActualSize() {
+        val f=Fake(mutableListOf(obj.copy(bytes=null,lastModifiedMs=null)));f.overrideLookup=obj
+        val p=AceWirelessReadPort(f);val a=p.nextPage().items.single();val stage=MemoryStage()
+        val result=dev.lensflow.core.TransferEngine.copy(a,p,stage,100)
+        assertTrue(result is dev.lensflow.core.TransferResult.Saved)
+        assertEquals(2,f.lookups);assertEquals(4,stage.buffer.size());assertTrue(stage.published)
+    }
+    @Test fun changedMetadataAfterOpenIsNotPublished(){
+        val f=Fake(mutableListOf(obj));f.changeAfterOpen=obj.copy(lastModifiedMs=18)
+        val p=AceWirelessReadPort(f);val a=p.nextPage().items.single();val stage=MemoryStage()
+        assertEquals(dev.lensflow.core.TransferResult.Failed(dev.lensflow.core.TransferFailure.SOURCE_CHANGED),dev.lensflow.core.TransferEngine.copy(a,p,stage,100))
+        assertFalse(stage.published);assertTrue(stage.abandoned);assertEquals(2,f.lookups)
+    }
+    @Test fun missingActualSizeFailsBeforeGet(){
+        val f=Fake(mutableListOf(obj.copy(bytes=null)));val p=AceWirelessReadPort(f);val a=p.nextPage().items.single()
+        assertThrows(IOException::class.java){p.copyOriginal(a.ref,ByteArrayOutputStream())}
+        assertEquals("",f.opened)
     }
     @Test fun disconnectedNeverSucceeds() {
         val f=Fake(mutableListOf(obj));val p=AceWirelessReadPort(f);val a=p.nextPage().items.single()

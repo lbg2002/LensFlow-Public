@@ -85,6 +85,19 @@ class CanonR50ReadProviderTest {
    w.json("$jpg?kind=info","""{"filesize":4,"lastmodifieddate":"synthetic-t2","protect":"enable"}""")
    assertThrows(Exception::class.java){a.stat(ref)};assertTrue(w.closed)
  }
+ @Test fun incrementalPagesKeepAlreadyIssuedRefs(){
+   val w=oneShot();val album=CanonR50ReadProvider.open(root,w)
+   val pager=album as dev.lensflow.core.PagedCameraCatalog
+   val first=pager.nextCatalogPage(1)
+   assertTrue(first.hasMore);assertFalse(first.complete);assertEquals(1,first.items.size)
+   val ref=first.items.single().ref
+   val out=ByteArrayOutputStream();assertEquals(4L,album.copyOriginal(ref,out).bytes)
+   val second=pager.nextCatalogPage(1)
+   assertFalse(second.hasMore);assertTrue(second.complete);assertEquals(1,second.items.size)
+   assertNotNull(album.stat(ref)) // append does not invalidate the first-page reference
+   assertEquals(0,pager.nextCatalogPage(1).items.size)
+   album.close()
+ }
  @Test fun paginationIsOneBasedAndSkipsNonPhotoResources(){
    val w=oneShot();w.json("$d?kind=number","""{"contentsnumber":101,"pagenumber":2}""")
    w.json("$d?kind=list&page=1",arr((1..100).map{"$d/file$it.bin"}))
