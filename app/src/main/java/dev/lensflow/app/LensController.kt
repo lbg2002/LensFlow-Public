@@ -328,20 +328,26 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     private fun tree()=prefs.getString("tree",null)?.let(Uri::parse)
     private fun valid(g:Long)=!stop.get() && g==sessionGeneration.get()
     private fun thumbnailDir()=File(app.cacheDir,"lens-thumbs")
-    fun start(){work{val offlinePage=db.readPage();val offline=offlinePage.items.map{p->p.copy(previewUri=previewFiles.find(p.id)?.let{Uri.fromFile(it).toString()})};val publisher=pub();val interrupted=publisher.recover().size
-        val prior=book.all()
-        prior.filter{it.state==dev.lensflow.core.JobState.NEEDS_RECONCILE}.forEach { record->
-            val published=publisher.publishedFor(record.id)
-            if(published!=null && verifyLocal(published){stop.get()})book.settle(record.id,true)
-        }
+    fun start(){work{
+        val offlinePage=db.readPage()
+        val offline=offlinePage.items.map{p->p.copy(previewUri=previewFiles.find(p.id)?.let{Uri.fromFile(it).toString()})}
+        ui{if(state.cameraFamily==CameraFamily.CANON_R50&&sessionGeneration.get()==0L&&state.camera.isEmpty()){
+            offlineCursor=offlinePage.nextPosition;offlineRevision=offlinePage.snapshotRevision
+            state=state.copy(camera=offline.map{p->p.copy(favorite=p.id in favorites())},aceHasMore=offlineCursor!=null)
+        }}
+        // Startup reports uncertain work, but expensive digest verification is user-triggered.
+        // The first offline window is displayed before opening the potentially large job ledger.
+        val publisher=pub();val interrupted=publisher.recover().size
         val rows=book.all();val awaiting=rows.filter{it.state in setOf(dev.lensflow.core.JobState.QUEUED,dev.lensflow.core.JobState.NEEDS_RECONCILE)}.takeLast(50)
         val recentBatch=rows.filter{it.state==dev.lensflow.core.JobState.DONE&&it.batchId!=null}.maxByOrNull{it.completedAtMs?:0L}?.batchId
         val recent=recentBatch?.let{bid->rows.filter{it.batchId==bid&&it.state==dev.lensflow.core.JobState.DONE}.mapNotNull{publisher.publishedFor(it.publishedReceiptId?:it.id)?.id}.toSet().takeIf{it.isNotEmpty()}?.let{LensSavedBatch(bid.toString(),it,it.size)}}
-        ui{if(awaiting.isNotEmpty()||recent!=null)state=state.copy(lastSavedBatch=state.lastSavedBatch?:recent,transfers=awaiting.groupBy{it.batchId?:it.id}.map{(batch,items)->LensTransfer(batch.toString(),"上次传输 · ${items.size} 个文件",if(items.any{it.state==dev.lensflow.core.JobState.NEEDS_RECONCILE})"需核对是否已保存" else "未执行；重新连接并明确选择",0,null,canReconcile=items.any{it.state==dev.lensflow.core.JobState.NEEDS_RECONCILE})}+state.transfers)
-
-        if(state.cameraFamily==CameraFamily.CANON_R50 && sessionGeneration.get()==0L && state.camera.isEmpty()){offlineCursor=offlinePage.nextPosition;offlineRevision=offlinePage.snapshotRevision;state=state.copy(camera=offline.map { p->p.copy(favorite=p.id in favorites()) },aceHasMore=offlineCursor!=null)}
-        if(interrupted>0)say("有 $interrupted 项保存结果需核对，未自动重试。")
-    }}}
+        ui{
+            if(awaiting.isNotEmpty()||recent!=null)state=state.copy(lastSavedBatch=state.lastSavedBatch?:recent,transfers=awaiting.groupBy{it.batchId?:it.id}.map{(batch,items)->
+                LensTransfer(batch.toString(),"上次传输 · ${items.size} 个文件",if(items.any{it.state==dev.lensflow.core.JobState.NEEDS_RECONCILE})"需核对是否已保存" else "未执行；重新连接并明确选择",0,null,canReconcile=items.any{it.state==dev.lensflow.core.JobState.NEEDS_RECONCILE})
+            }+state.transfers)
+            if(interrupted>0)say("有 $interrupted 项保存结果需核对，未自动重试。")
+        }
+    }}
     private fun presentLocal(p:PublishedPhoto,access:MediaAvailability,all:Map<String,PublishedPhoto>,marks:Set<String>):LensPhoto {
         val fmt=if(p.name.endsWith(".cr3",true)||p.name.endsWith(".dng",true))Format.RAW else if(p.mime.startsWith("video/"))Format.VIDEO else if(p.mime=="image/jpeg")Format.JPEG else Format.OTHER
         val readable=access==MediaAvailability.AVAILABLE
