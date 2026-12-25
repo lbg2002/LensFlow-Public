@@ -10,7 +10,7 @@ import java.util.UUID
 
 data class SharePhoto(val uri:Uri,val mime:String,internal val leaseFile:File?=null)
 data class ShareTarget(val packageName:String,val label:String)
-enum class ShareLaunch { OPENED_TARGET, OPENED_CHOOSER, NO_HANDLER, INVALID_SELECTION }
+enum class ShareLaunch { OPENED_TARGET, OPENED_CHOOSER, NO_HANDLER, INVALID_SELECTION, TARGET_UNAVAILABLE }
 class AndroidShare(context:Context) {
     private val app=context.applicationContext
     private val auth=app.packageName+".files"
@@ -88,8 +88,9 @@ class AndroidShare(context:Context) {
         require(photos.size in 1..32 && photos.map{it.uri}.distinct().size==photos.size)
         require(photos.all{it.uri.scheme=="content" && it.mime in ALLOWED})
         val xs=photos.map{it.uri}
-        val type=photos.map{it.mime}.distinct().singleOrNull()?:photos.map{it.mime.substringBefore('/')}.distinct().singleOrNull()?.let{"$it/*"}?:"*/*"
-        return Intent(if(xs.size==1) Intent.ACTION_SEND else Intent.ACTION_SEND_MULTIPLE).apply{
+        val shape=ShareSelectionShape.of(photos.map{it.mime})
+        val type=shape.mime
+        return Intent(shape.action).apply{
             this.type=type
             if(xs.size==1) putExtra(Intent.EXTRA_STREAM,xs[0]) else putParcelableArrayListExtra(Intent.EXTRA_STREAM,ArrayList(xs))
             clipData=ClipData(ClipDescription("LensFlow", arrayOf(type)),ClipData.Item(xs.first())).apply {xs.drop(1).forEach{addItem(ClipData.Item(it))}}
@@ -97,8 +98,12 @@ class AndroidShare(context:Context) {
             if(!prompt.isNullOrBlank())putExtra(Intent.EXTRA_TEXT,prompt.take(8192))
         }
     }
-    fun targets(photos:List<SharePhoto>):List<ShareTarget> {
-        val i=build(photos,null);return app.packageManager.queryIntentActivities(i,android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+    fun targets(photos:List<SharePhoto>):List<ShareTarget> = targetsForMimes(photos.map{it.mime})
+    /** Query the precise count/MIME combination before staging any file or granting a URI. */
+    fun targetsForMimes(mimes:List<String>):List<ShareTarget> {
+        val shape=ShareSelectionShape.of(mimes)
+        val i=Intent(shape.action).setType(shape.mime)
+        return app.packageManager.queryIntentActivities(i,android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
             .filter{it.activityInfo.exported&&it.activityInfo.packageName!=app.packageName}
             .map{ShareTarget(it.activityInfo.packageName,it.loadLabel(app.packageManager).toString())}
             .distinctBy{it.packageName}.sortedBy{it.label}
@@ -106,9 +111,14 @@ class AndroidShare(context:Context) {
     /** A successful return only means Android opened a handler. It is not an upload/send receipt. */
     fun launch(activity:Activity,photos:List<SharePhoto>,prompt:String?=null,targetPackage:String?=null):ShareLaunch {
         val i=runCatching{require(photos.all{ it.uri.authority==auth||it.uri.authority==android.provider.MediaStore.AUTHORITY });build(photos,prompt)}.getOrElse{return ShareLaunch.INVALID_SELECTION}
-        if(targetPackage!=null && targetPackage!=app.packageName){
-            try {activity.startActivity(Intent(i).setPackage(targetPackage));return ShareLaunch.OPENED_TARGET}
-            catch(_:ActivityNotFoundException){}catch(_:SecurityException){}
+        if(targetPackage!=null){
+            // A target-bound prompt must NEVER escape into a system chooser. Package availability
+            // can change between rendering and dispatch; recheck exactly this MIME/count.
+            if(targetPackage==app.packageName||runCatching{targetsForMimes(photos.map{it.mime}).none{it.packageName==targetPackage}}.getOrDefault(true))
+                return ShareLaunch.TARGET_UNAVAILABLE
+            return try{activity.startActivity(Intent(i).setPackage(targetPackage));ShareLaunch.OPENED_TARGET}
+            catch(_:ActivityNotFoundException){ShareLaunch.TARGET_UNAVAILABLE}
+            catch(_:SecurityException){ShareLaunch.TARGET_UNAVAILABLE}
         }
         return try{activity.startActivity(Intent.createChooser(i,"分享选中的照片与视频").apply{
             clipData=i.clipData;addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
