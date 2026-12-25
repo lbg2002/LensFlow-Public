@@ -218,17 +218,18 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
         pickedMembers=pruneFrozenMembers(pickedMembers,photos)
         if(viewer!=null&&photos.none{it.id==viewer})viewer=null
     }}
-    LaunchedEffect(viewer,src,tab){
+    LaunchedEffect(viewer,src,tab,m.cameraEpoch,compare){
         if(src==Source.LOCAL&&focus!=null)send(LensAction.ValidateLocalVisibility(focus.members.map{it.id}))
         if(tab!=Tab.CAMERA)send(LensAction.VisibleCameraPreviews(emptyList()))
         else if(viewer!=null)send(LensAction.VisibleCameraPreviews(listOfNotNull(focus?.id),focus?.id))
+        else if(compare)send(LensAction.VisibleCameraPreviews(selected.toList().take(2)))
     }
     LaunchedEffect(searchOpen){if(searchOpen){searchFocus.requestFocus();keyboard?.show()}}
     LaunchedEffect(hint?:m.status){val message=hint?:m.status;if(message!=null&&(message.startsWith("已交给")||message.startsWith("已打开")||message.startsWith("已保存"))){delay(4500);hint=null;send(LensAction.ClearStatus)}}
     Box(Modifier.fillMaxSize().background(if(focus!=null||compare)Color(0xff101117) else I.bg).statusBarsPadding().navigationBarsPadding()){
         when {
-            compare&&selected.size==2->ComparePage(list.filter{it.id in selected},rev,::leave)
-            focus!=null->PhotoViewer(focus,if(src==Source.CAMERA)m.cameraEpoch else 0L,src==Source.CAMERA,m.mayRequestImage(src,focus) && focus.detailUri==null && focus.members.any{it.format==Format.JPEG && it.readable},::leave,{shift(it)},{sheet=Sheet.INFO},{it.action()},canPlay=m.canPlayVideo(src),index=list.indexOfFirst{it.id==focus.id},count=list.size,previous=list.getOrNull(list.indexOfFirst{it.id==focus.id}-1)?.let{it.copy(previewUri=m.cameraPreviews[it.id]?:it.previewUri)},next=list.getOrNull(list.indexOfFirst{it.id==focus.id}+1)?.let{it.copy(previewUri=m.cameraPreviews[it.id]?:it.previewUri)})
+            compare&&selected.size==2->ComparePage(list.filter{it.id in selected}.map{if(src==Source.CAMERA)it.copy(previewUri=m.cameraPreviews[it.id]?:it.previewUri)else it},if(src==Source.CAMERA)m.cameraEpoch else 0L,::leave)
+            focus!=null->PhotoViewer(focus,if(src==Source.CAMERA)m.cameraEpoch else 0L,src==Source.CAMERA,m.mayRequestImage(src,focus) && focus.detailUri==null && focus.members.any{it.format==Format.JPEG && it.readable},::leave,{shift(it)},{sheet=Sheet.INFO},{it.action()},canPlay=m.canPlayVideo(src),index=list.indexOfFirst{it.id==focus.id},count=list.size,previous=list.getOrNull(list.indexOfFirst{it.id==focus.id}-1)?.let{if(src==Source.CAMERA)it.copy(previewUri=m.cameraPreviews[it.id]?:it.previewUri)else it},next=list.getOrNull(list.indexOfFirst{it.id==focus.id}+1)?.let{if(src==Source.CAMERA)it.copy(previewUri=m.cameraPreviews[it.id]?:it.previewUri)else it})
             tab==Tab.SETTINGS->SettingsPage(m,{sheet=it},send,dockInset)
             else->{
                 Column(Modifier.fillMaxSize()){
@@ -300,7 +301,7 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
                             when {src==Source.CAMERA&&m.aceHasMore->send(LensAction.MoreAce);photos.isNotEmpty()->{filter=Filter.ALL;query=""};tab==Tab.LOCAL->send(LensAction.ImportLocal);else->sheet=Sheet.CONNECTION}
                         }
                     else PhotoGrid(list,m.settings.columns,if(src==Source.CAMERA)cameraGrid else localGrid,selected,selecting,if(src==Source.CAMERA)m.cameraEpoch else 0L,
-                        {if(selecting)toggle(it) else open(it)},::toggle,{send(LensAction.Columns(it))},m.connection.demo && src==Source.CAMERA,dockInset,src==Source.CAMERA&&m.aceHasMore,!m.connection.busy,{send(LensAction.MoreAce)},{if(m.mayRequestImage(src,it))send(LensAction.Thumbnail(it.id))},::changeRange,validateVisible={ids->if(src==Source.LOCAL)send(LensAction.ValidateLocalVisibility(ids))},local=src==Source.LOCAL,dateClick={dateMenu=true},previewMap=if(src==Source.CAMERA)m.cameraPreviews else emptyMap(),visibleCamera={ids->if(src==Source.CAMERA)send(LensAction.VisibleCameraPreviews(ids))})
+                        {if(selecting)toggle(it) else open(it)},::toggle,{send(LensAction.Columns(it))},m.connection.demo && src==Source.CAMERA,dockInset,src==Source.CAMERA&&m.aceHasMore,!m.connection.busy,{send(LensAction.MoreAce)},::changeRange,validateVisible={ids->if(src==Source.LOCAL)send(LensAction.ValidateLocalVisibility(ids))},local=src==Source.LOCAL,dateClick={dateMenu=true},previewMap=if(src==Source.CAMERA)m.cameraPreviews else emptyMap(),visibleCamera={ids->if(src==Source.CAMERA)send(LensAction.VisibleCameraPreviews(ids))})
                 }
             }
         }
@@ -375,7 +376,7 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
     }
 }
 @OptIn(ExperimentalFoundationApi::class,kotlinx.coroutines.FlowPreview::class)
-@Composable private fun PhotoGrid(photos:List<LensPhoto>,n:Int,grid:LazyGridState,selected:Set<String>,selecting:Boolean,rev:Long,click:(LensPhoto)->Unit,long:(LensPhoto)->Unit,change:(Int)->Unit,demo:Boolean,bottom:Dp,hasMore:Boolean,moreEnabled:Boolean,more:()->Unit,requestThumb:(LensPhoto)->Unit,selectRange:(Set<String>,Boolean)->Unit,validateVisible:(List<String>)->Unit={},local:Boolean=false,dateClick:()->Unit={},previewMap:Map<String,String> = emptyMap(),visibleCamera:(List<String>)->Unit={}){
+@Composable private fun PhotoGrid(photos:List<LensPhoto>,n:Int,grid:LazyGridState,selected:Set<String>,selecting:Boolean,rev:Long,click:(LensPhoto)->Unit,long:(LensPhoto)->Unit,change:(Int)->Unit,demo:Boolean,bottom:Dp,hasMore:Boolean,moreEnabled:Boolean,more:()->Unit,selectRange:(Set<String>,Boolean)->Unit,validateVisible:(List<String>)->Unit={},local:Boolean=false,dateClick:()->Unit={},previewMap:Map<String,String> = emptyMap(),visibleCamera:(List<String>)->Unit={}){
     val groups=remember(photos){photos.groupBy{it.date}}
     val entries=remember(photos){photos.associateBy{it.id}}
     val liveEntries by rememberUpdatedState(entries)
@@ -385,7 +386,7 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
     val haptic=LocalHapticFeedback.current
     var anchor by remember{mutableStateOf<Pair<Int,Int>?>(null)}
     fun at(point:Offset):String?=grid.layoutInfo.visibleItemsInfo.firstOrNull{i->point.x>=i.offset.x && point.y>=i.offset.y && point.x<i.offset.x+i.size.width && point.y<i.offset.y+i.size.height}?.key?.toString()?.takeIf{it.startsWith("p:")}?.removePrefix("p:")
-    LaunchedEffect(grid,local){
+    LaunchedEffect(grid,local,rev){
         snapshotFlow{grid.layoutInfo.visibleItemsInfo.mapNotNull{it.key.toString().takeIf{key->key.startsWith("p:")}?.removePrefix("p:")}}
             .distinctUntilChanged().debounce(90).collect{ids->
                 val visible=ids.mapNotNull{liveEntries[it]}
