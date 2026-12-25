@@ -22,7 +22,7 @@ jobs:
           test -f "$ANDROID_HOME/platforms/android-37.0/android.jar"
           test -x "$ANDROID_HOME/build-tools/36.0.0/aapt2"
       - name: Public regression only (no SDK secrets)
-        run: ./gradlew --no-daemon --console=plain --max-workers=2 :core:coreChecks :camera-android:testDebugUnitTest :ace-camera:testDebugUnitTest :app:testDebugUnitTest :app:lintCompact :app:assembleCompact
+        run: ./gradlew --no-daemon --console=plain --max-workers=2 :core:coreChecks :core:test :camera-android:testDebugUnitTest :ace-camera:testDebugUnitTest :app:testDebugUnitTest :app:lintCompact :app:assembleCompact
       - name: Verify dependency isolation and distribution build
         run: |
           ./gradlew --no-daemon --console=plain :app:dependencies --configuration compactRuntimeClasspath > public-dependencies.log
