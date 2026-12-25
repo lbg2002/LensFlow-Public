@@ -3,10 +3,12 @@
 Do not use a real phone, mounted camera, user's daily AVD, or personal photo library for automatic regression. The Android user must approve real camera access, new permissions, and installation separately.
 
 ## Build and evidence
-- Public pull requests run the built-in core, module JVM tests, lint, unsigned compact assembly and dependency isolation gate (see .github/workflows/public-pr.yml). This is a public toolchain/logic test, not live hardware acceptance.
+
+Current policy: Full ARM64 is the sole maintained distribution. The SDK-free build remains dependency-independent development/CI verification only, not an additional release product. Existing paired-release records below are historical.
+- Public-repository pull requests run the built-in core, module JVM tests, lint, unsigned compact assembly and dependency isolation gate (see .github/workflows/public-pr.yml). This is a public toolchain/logic test, not live hardware acceptance.
 - Full uses that same checked-out source, API 37.0, Gradle 9.4.1/JDK 17, and explicitly authorized local vendor configuration. Do not copy credentials, keys or original SDK distributions into the repository.
-- Both variants' compact outputs are unsigned; debug contains synthetic demo and uses a different application ID. Use the respective established local signing keys externally on aligned APKs.
-- Run `python3 qa/verify_release.py --build-tools /path/to/build-tools/36.0.0 --previous /path/to/0.3.2 --candidate /path/to/0.4.0` for the two final signed APKs. Checks actual manifests, target SDK, strict version increment, exact signer set continuity, public vendor isolation, ARM64 full native libraries, archive integrity, and page alignment. A signed APK does not establish camera compatibility.
+- Both variants' compact outputs are unsigned; debug contains synthetic demo and uses a different application ID. For new releases, externally align and sign only Full with its established original key; never distribute an unsigned test artifact.
+- For the historical v0.4.0 paired-release comparison, run `python3 qa/verify_release.py --build-tools /path/to/build-tools/36.0.0 --previous /path/to/0.3.2 --candidate /path/to/0.4.0` for the two final signed APKs. Checks actual manifests, target SDK, strict version increment, exact signer set continuity, public vendor isolation, ARM64 full native libraries, archive integrity, and page alignment. A signed APK does not establish camera compatibility. For future Full-only releases, independently apply the Full checks in this script to the previous and new signed Full APKs; the historical script expects the old pair and is not a reason to build or publish a community release asset. See the current [Full-only release checklist](../docs/DEVELOPMENT.md#future-release-checklist-full-only).
 - Device-independent results must distinguish JVM/CI, isolated Android guest and real-hardware test evidence. The documented 0.3.2 review proposals are not themselves acceptance results.
 
 ## Review baseline (reproduced before changes)

@@ -1,18 +1,21 @@
-# LensFlow 光影流 · 公开核心
-本公开核心尚待相机真机验收。此公开核心提供两种构建：默认通用公版不编入相机厂商无线适配器或SDK；显式完整版选用自研适配源码和依法获得的官方SDK。公版支持 Android 系统选择的素材文件夹、原生媒体浏览/保存、系统及第三方应用分享。通用 USB 仅通过 Android 系统 PTP/MTP 读接口，实际设备兼容未验证。不会在相机卡中写入或删除。
+# LensFlow 光影流
 
-开发环境 JDK 17 / Gradle 9.4.1 / AGP 9.2 / Kotlin 2.3.20 / Android Platform 37.0。开发测试使用 :core:coreChecks、:core:test、:camera-android:testDebugUnitTest、:ace-camera:testDebugUnitTest、:app:testDebugUnitTest。构建 :app:assembleCompact 生成未签名候选；正式分发需由项目所有人单独签名，两种 APK 各自保留历史包名及原签名，公版不能覆盖已安装的双机型完整版。此目录不包含原厂文件、认证材料或签名私钥。0.4.0（版本码8）提供同源独立签名公版与完整双相机版；发布渠道与相机真机验收是不同事项。
- 
-检查更新仅由用户主动发起。公开发布地址为 lbg2002/LensFlow-Public。应用内默认检查正式发布记录；预览不是正式版本，仅在发布页明确查看。公开版可在用户主动确认后下载固定公开项目的正式 APK，并进行大小、SHA256、包名、版本和完整签名集合验证，再由系统安装器确认。完整版与公版使用同一公开发布源但各自选择固定资产且严格匹配包名/签名；如果本版资产缺失，则不下载另一版，也可使用本地同签名安装包升级。应用只在用户本机选择、匹配包名/签名/递增版本后调用系统安装界面。
- 
-许可：LensFlow 自研代码与文档采用 [MITNC-1.0（MIT + NO CLAUDE）](LICENSE)，SPDX LicenseRef-MITNC-1.0。这是源代码可见（source-available）许可，不是 OSI 认可的开源许可证。所有第三方依赖、厂商材料、Gradle Wrapper 等依各自适用许可，不受 LensFlow 自研许可的附加限制。物理相机与荣耀真机实测仍待验收，不能保证特定相机、MagicOS 或第三方 AI 应用支持。
+**现在仅维护和发行完整双相机版（Full ARM64）。** 项目采用统一公开源码，完整应用支持佳能 EOS R50、Insta360 Ace Pro 的适配，以及 Android 系统素材文件夹、原生媒体浏览、保存、分享和通用 USB PTP/MTP 只读接口。相机真机和荣耀 MagicOS 仍待验收，不承诺所有硬件兼容；不会在相机卡中写入或删除。
 
-[统一核心开发与私有模块接入](docs/DEVELOPMENT.md) · [体验优化路线](docs/ROADMAP.md)
+## 下载与使用
 
-[0.4.0 变更记录](docs/CHANGELOG.md) · [29项重构状态](docs/REFACTOR-0.4.0-STATUS.md) · [Android 验收与证据](docs/QA-0.4.0.md) · [合成性能原始数据与复现](qa/performance/README.md) · [发行与验收附件](https://github.com/lbg2002/LensFlow-Public/releases/tag/v0.4.0)
+**[下载 LensFlow 0.4.0 完整版 APK（ARM64）](https://github.com/lbg2002/LensFlow-Public/releases/download/v0.4.0/LensFlow-Full-0.4.0-ARM64.apk)** · [查看最新正式发布与校验文件](https://github.com/lbg2002/LensFlow-Public/releases/latest)
 
-[真实公版依赖/第三方通知](third-party/NOTICE.md)
+完整版的应用包名为 `dev.lensflow.app.preview.compact.ace.sdk`，延续原有签名；同签名、版本号递增的安装包可通过 Android 系统确认原位升级。往后只新增完整版本发行资产 `LensFlow-Full-<version>-ARM64.apk`，并附第三方许可及 SHA256 校验文件。历史版本与历史通用公版 APK 保留，不再作为面向用户的维护或发行渠道。
 
-[安全更新功能与验收说明](docs/UPDATES-0.3.2.md)
+应用内更新仅由用户主动发起，固定读取本项目正式 GitHub Releases。完整版只接受其本版资产，并检查大小、SHA256、包名、递增版本和完整签名集合，最终由系统安装器确认。已有历史公版是不同包名和签名的应用，不能原位升级成完整版；其更新器不会改装完整版或跨版下载。若希望使用完整版，请先按需备份历史公版资料，再单独下载安装。
 
-[自研适配器与授权范围](adapters/README.md)
+## 开发
+
+公开源码仍是唯一维护来源；无需厂商 SDK 的构建保留为开发、CI 与自动化回归检查入口，不代表第二个发行产品。完整版需要合法授权的官方 Maven 依赖；仓库不含 SDK 原件、私密参考、认证材料或签名私钥。开发环境为 JDK 17 / Gradle 9.4.1 / AGP 9.2 / Kotlin 2.3.20 / Android Platform 37.0；具体构建、签名与发行门禁见 [统一源码开发与完整版发行](docs/DEVELOPMENT.md)。
+
+许可：LensFlow 自研代码与文档采用 [MITNC-1.0（MIT + NO CLAUDE）](LICENSE)，SPDX LicenseRef-MITNC-1.0。这是源代码可见（source-available）许可，不是 OSI 认可的开源许可证。所有第三方依赖、厂商材料、Gradle Wrapper 等依各自适用许可，不受 LensFlow 自研许可的附加限制。
+
+[体验优化路线](docs/ROADMAP.md) · [0.4.0 变更记录](docs/CHANGELOG.md) · [29项重构状态](docs/REFACTOR-0.4.0-STATUS.md) · [Android 验收与证据](docs/QA-0.4.0.md) · [合成性能数据与复现](qa/performance/README.md)
+
+[第三方通知（SDK-free 基线）](third-party/NOTICE.md) · [既有安全更新实现](docs/UPDATES-0.3.2.md) · [自研适配器与授权范围](adapters/README.md)
