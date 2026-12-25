@@ -734,9 +734,10 @@ internal class LensController(private val act:MainActivity,private val pick:()->
                     book.start(rec.id,a);running=rec
                     val id=assetId(a);val previous=saved[id]?.let{known[it]};val matches=src !is AceDirectorySession && src !is AceWirelessReadPort && previous!=null && (src !is WifiAlbum || a.sourceSha256!=null) && sameDestination(previous,target,day(a.capturedAtMs)) && src.stat(a.ref)==a && verifyLocal(previous,::abort)
                     if(matches){val p=requireNotNull(previous);book.record(rec.id,dev.lensflow.core.TransferResult.Saved(p.uri.toString(),p.bytes,p.sha256,dev.lensflow.core.Proof.LENGTH_AND_LOCAL_READBACK),UUID.fromString(p.id));running=null;finished.add(id);publishedIds.add(p.id);bytes+=p.bytes;continue}
+                    var lastFileBytes=0L
                     val p=if(src is AceDirectorySession || src is AceWirelessReadPort)publisher.publishCameraOriginal(a,src,mime(a),day(a.capturedAtMs),target,rec.id,::abort,{n->
-                        val now=SystemClock.elapsedRealtime();if(now-reportAt>=180){reportAt=now;update("正在保存 "+a.name,bytes+n)}
-                    },{update("本地回读校验 "+a.name,bytes+(a.bytes?:0))},wireless=src is AceWirelessReadPort)
+                        lastFileBytes=maxOf(lastFileBytes,n);val now=SystemClock.elapsedRealtime();if(now-reportAt>=180){reportAt=now;update("正在保存 "+a.name,bytes+n)}
+                    },{update("本地回读校验 "+a.name,bytes+lastFileBytes)},wireless=src is AceWirelessReadPort)
                     else withVerifiedStage(a,src,::abort,{n->val now=SystemClock.elapsedRealtime();if(now-reportAt>=180){reportAt=now;update("正在读取 "+a.name,bytes+n)}}){f,digest->
                         val existing=known.values.firstOrNull{it.origin=="camera" && it.bytes==f.length() && it.sha256==digest && sameDestination(it,target,day(a.capturedAtMs)) && verifyLocal(it,::abort)}
                         existing?:publisher.publishVerifiedCameraStage(a.name,mime(a),day(a.capturedAtMs),f,digest,a.sourceSha256,target,rec.id,::abort)
