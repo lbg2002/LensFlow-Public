@@ -16,6 +16,7 @@ class MainActivity:ComponentActivity(){
             super.createIntent(context,input).apply { addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);flags=flags and android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION.inv() }
     }){ uri:Uri?->if(::ctl.isInitialized)ctl.onAceDirectoryPicked(uri)}
     private val tree=registerForActivityResult(ActivityResultContracts.OpenDocumentTree()){ uri:Uri?->if(uri!=null&&::ctl.isInitialized)ctl.chooseTree(uri)}
+    private val repairTree=registerForActivityResult(ActivityResultContracts.OpenDocumentTree()){ uri:Uri?->if(uri!=null&&::ctl.isInitialized)ctl.chooseTree(uri,repair=true)}
     private var permissionResult:((Boolean)->Unit)?=null
     private val lan=registerForActivityResult(ActivityResultContracts.RequestPermission()){permissionResult?.invoke(it);permissionResult=null}
     fun requestLan(permission:String,result:(Boolean)->Unit){permissionResult=result;lan.launch(permission)}
@@ -26,7 +27,7 @@ class MainActivity:ComponentActivity(){
         trashResult.launch(androidx.activity.result.IntentSenderRequest.Builder(pending.intentSender).build())}}
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState);enableEdgeToEdge()
-        ctl=LensController(this,{pick.launch(arrayOf("image/*","application/octet-stream"))},{tree.launch(null)},{aceTree.launch(null)})
+        ctl=LensController(this,{pick.launch(arrayOf("image/*","application/octet-stream"))},{tree.launch(null)},{aceTree.launch(null)},{repairTree.launch(null)})
         setContent{ LensFlowApp(ctl.state,ctl::dispatch) }
         if(intent?.action=="dev.lensflow.VIEW_IMPORTED_BATCH")ctl.viewImportedBatch(ImportedBatchTicket.consume(intent.getStringExtra("ticket")))
         ctl.start()

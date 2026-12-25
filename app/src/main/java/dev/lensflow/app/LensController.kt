@@ -31,7 +31,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONArray
 
-internal class LensController(private val act:MainActivity,private val pick:()->Unit,private val treePicker:()->Unit,private val acePicker:()->Unit){
+internal class LensController(private val act:MainActivity,private val pick:()->Unit,private val treePicker:()->Unit,private val acePicker:()->Unit,private val repairPicker:()->Unit){
     private val app=act.applicationContext
     private val main=Handler(Looper.getMainLooper())
     private val io=Executors.newSingleThreadExecutor()
@@ -766,7 +766,6 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     private fun historicalReleaseAllowed(uri:Uri):Boolean=treeIdentity(uri)?.let{DirectoryGrantPolicy.canRelease(it,knownHistory().mapNotNull(::treeIdentity).toSet(),treeIdentity(tree()),treeIdentity(aceTree),cancellation.isNotEmpty()||detailPending.isNotEmpty()||state.playback!=null||shareBusy.get()||importBusy.get())}==true
     private val importBusy=AtomicBoolean()
     private val shareBusy=AtomicBoolean()
-    private var repairOnly=false
     private fun manageHistoricalDirectories(){
         if(cancellation.isNotEmpty())return say("请先完成当前传输")
         val old=runCatching{app.contentResolver.persistedUriPermissions.filter{perm->
@@ -785,8 +784,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
                 }.show()
         }.setNegativeButton("关闭",null).show()
     }
-    fun chooseTree(uri:Uri){
-        val repair=repairOnly;repairOnly=false
+    fun chooseTree(uri:Uri,repair:Boolean=false){
         if(cancellation.isNotEmpty())return say("请先完成当前传输，再修改新文件保存位置")
         if(uri.authority!="com.android.externalstorage.documents"){say("仅支持系统本机存储目录，避免将照片交给云端提供方");return}
         try{app.contentResolver.takePersistableUriPermission(uri,if(repair)Intent.FLAG_GRANT_READ_URI_PERMISSION else Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
@@ -1140,8 +1138,8 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         is LensAction.PresetList->{val v=e.values.map{it.trim().take(2000)}.filter{it.isNotEmpty()}.distinct().take(50);prefs.edit().putString("presets",JSONArray(v).toString()).putString("preset",e.default.takeIf{it in v}?:"").apply()}
         is LensAction.SetTargetPrompt->{if(e.packageName.length<=255 && e.packageName.isNotBlank()){val m=appPrompts().toMutableMap();if(e.prompt.isNullOrBlank())m.remove(e.packageName)else m[e.packageName]=e.prompt.take(2000);prefs.edit().putString("appPrompts",org.json.JSONObject(m.toMap()).toString()).apply();state=state.copy(settings=settings())}}
         is LensAction.SetDefaultTarget->prefs.edit().putString("app",e.id).apply()
-        LensAction.ChooseDirectory->{repairOnly=false;treePicker()}
-        LensAction.RepairDirectoryAccess->{if(cancellation.isNotEmpty())say("请先完成当前传输")else{repairOnly=true;treePicker()}}
+        LensAction.ChooseDirectory->treePicker()
+        LensAction.RepairDirectoryAccess->{if(cancellation.isNotEmpty())say("请先完成当前传输")else repairPicker()}
         LensAction.ManageHistoricalDirectories->manageHistoricalDirectories()
         LensAction.ClearCache->work{cacheEpoch.incrementAndGet();val hd=File(app.cacheDir,"lens-detail");hd.listFiles()?.filter{it.isFile&&it.canonicalFile.parentFile==hd.canonicalFile}?.forEach{it.delete()};previewFiles.clear();AndroidShare(app).cleanExpired(false);ui{cached.clear();stopPreviewRequests(true);state=state.copy(cameraPreviews=emptyMap(),camera=state.camera.map{p->p.copy(previewUri=p.detailUri?.takeUnless{it.startsWith("file:")},detailUri=p.detailUri?.takeUnless{it.startsWith("file:")})},cacheStatus="已清理缩略图；公开原图和有效分享不变");say("缓存已清理");visiblePreviews(visiblePreviewIds)}}
         LensAction.CheckUpdate->checkRelease()
