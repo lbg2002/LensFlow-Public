@@ -187,6 +187,10 @@ private fun glassLabel(t:GlassChoice)=if(t==GlassChoice.SAVER)"降低透明度" 
                     Act("选择文件夹",{send(LensAction.ChooseDirectory);dismiss()},primary=true,modifier=Modifier.fillMaxWidth())
                     Act("恢复默认相册",{send(LensAction.RestoreDefaultDestination);dismiss()},modifier=Modifier.fillMaxWidth())
                     Body("仅改变新文件的保存位置，不移动旧文件。图片和视频分别保存到系统允许的对应位置。")
+                    HorizontalDivider();Body("历史素材目录")
+                    Act("恢复历史目录读取授权",{send(LensAction.RepairDirectoryAccess);dismiss()},modifier=Modifier.fillMaxWidth())
+                    Act("管理旧目录授权",{send(LensAction.ManageHistoricalDirectories);dismiss()},modifier=Modifier.fillMaxWidth())
+                    Body("恢复读取不会更改新文件的保存目标。释放授权不会删除文件。")
                 }
                 Sheet.DEFAULT_APP->{
                     Act("系统分享",{send(LensAction.SetDefaultTarget(null));dismiss()},primary=m.settings.shareTarget==null)

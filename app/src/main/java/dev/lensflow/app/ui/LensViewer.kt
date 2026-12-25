@@ -196,7 +196,7 @@ private suspend fun tile(ctx:Context,uri:String,h:Header,v:ViewMap,s:IntSize):Ti
     }
 }
 
-@Composable internal fun PhotoViewer(p:LensPhoto,rev:Long,camera:Boolean,canDetail:Boolean,back:()->Unit,shift:(Int)->Unit,info:()->Unit,action:(ViewerAction)->Unit,canPlay:Boolean=true,index:Int=0,count:Int=1,previous:LensPhoto?=null,next:LensPhoto?=null){
+@Composable internal fun PhotoViewer(p:LensPhoto,rev:Long,camera:Boolean,canDetail:Boolean,back:()->Unit,shift:(Int)->Unit,info:()->Unit,action:(ViewerAction)->Unit,canPlay:Boolean=true,index:Int=0,count:Int=1,previous:LensPhoto?=null,next:LensPhoto?=null,onRepair:()->Unit={}){
     var shown by remember(p.isVideo){mutableStateOf(true)}
     val ctx=LocalContext.current
     val accessibility=ctx.getSystemService(Context.ACCESSIBILITY_SERVICE) as? android.view.accessibility.AccessibilityManager
@@ -212,6 +212,7 @@ private suspend fun tile(ctx:Context,uri:String,h:Header,v:ViewMap,s:IntSize):Ti
                     if(canPlay)videoActions(p).forEach{proxy->Act(if(proxy)"播放代理" else "播放原片",{action(if(proxy)ViewerAction.PROXY else ViewerAction.PLAY)},primary=proxy||!p.proxyAvailable)} else Act("保存后到本地播放",{action(ViewerAction.DOWNLOAD)},primary=true)
                 }
             }else Stage(p,rev,look,{look=it},Modifier.fillMaxSize(),{if(!alwaysShow)shown=!shown},shift,info,back,previous,next)
+            if(!camera&&p.members.any{it.availability==MediaAvailability.NEEDS_PERMISSION})Act("恢复文件读取授权",onRepair,modifier=Modifier.align(Alignment.Center).padding(top=96.dp))
             if(shown||alwaysShow||p.isVideo){
                 Glass(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(8.dp),18){Row(verticalAlignment=Alignment.CenterVertically){
                     IconAct("back","返回",back);Column(Modifier.weight(1f)){Text(dateTitle(p.date),color=I.fg,fontSize=16.sp,fontWeight=androidx.compose.ui.text.font.FontWeight.SemiBold,maxLines=1);Text((index+1).toString()+" / "+count+"  ·  "+p.previewLabel,color=I.sub,fontSize=12.sp,maxLines=1)};IconAct("info","文件信息",info)

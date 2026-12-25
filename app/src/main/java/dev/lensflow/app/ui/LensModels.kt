@@ -89,6 +89,8 @@ sealed interface LensAction {
     data class SetDefaultTarget(val id:String?):LensAction
     object ChooseDirectory:LensAction
     object RestoreDefaultDestination:LensAction
+    object RepairDirectoryAccess:LensAction
+    object ManageHistoricalDirectories:LensAction
     object ReconcileTransfers:LensAction
     object ClearCache:LensAction
     object CheckUpdate:LensAction
