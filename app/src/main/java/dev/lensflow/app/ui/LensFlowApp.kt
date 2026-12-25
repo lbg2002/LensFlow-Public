@@ -42,6 +42,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import dev.lensflow.app.BuildConfig
 
+private data class GalleryReturn(val filter:Filter,val query:String,val reverse:Boolean,val index:Int,val offset:Int)
 internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, INFO, PRESETS, THEME, GLASS, DEFAULT_APP, CACHE, DENSITY, DESTINATION }
 @Composable fun LensFlowApp(model:LensScreenState,onAction:(LensAction)->Unit) {
     val ctx=LocalContext.current
@@ -121,6 +122,7 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
     var localQuery by rememberSaveable { mutableStateOf("") }
     var localReverse by rememberSaveable { mutableStateOf(false) }
     var activeBatch by remember { mutableStateOf<LensSavedBatch?>(null) }
+    var batchReturn by remember { mutableStateOf<GalleryReturn?>(null) }
     var seenBatch by rememberSaveable { mutableStateOf<String?>(null) }
     var pickedMembers by remember{mutableStateOf<Map<String,Set<String>>>(emptyMap())}
     var selecting by remember { mutableStateOf(false) }
@@ -154,7 +156,8 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
     val hiddenCount=(frozenCount-selectedFrozenMembers(list,pickedMembers).size).coerceAtLeast(0)
     val cameraGrid=key(m.cameraFamily){rememberLazyGridState()}; val localGrid=rememberLazyGridState()
     val activeGrid=if(src==Source.CAMERA)cameraGrid else localGrid
-    val compactHeader=activeGrid.firstVisibleItemIndex>0||activeGrid.firstVisibleItemScrollOffset>with(LocalDensity.current){48.dp.roundToPx()}
+    val thresholdPx=with(LocalDensity.current){48.dp.roundToPx()}
+    val compactHeader by remember(activeGrid,thresholdPx){derivedStateOf{activeGrid.firstVisibleItemIndex>0||activeGrid.firstVisibleItemScrollOffset>thresholdPx}}
     fun stopSearch(){
         query="";searchOpen=false;keyboard?.hide()
         val pos=if(src==Source.CAMERA)cameraAnchor else localAnchor
@@ -178,8 +181,19 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
         tab=t;filter=if(t==Tab.LOCAL)localFilter else cameraFilter;query=if(t==Tab.LOCAL)localQuery else cameraQuery;reverse=if(t==Tab.LOCAL)localReverse else cameraReverse
         searchOpen=false;keyboard?.hide();viewer=null;activeBatch=null;clearSel();dismiss()
     }
-    fun showBatch(batch:LensSavedBatch){goto(Tab.LOCAL);filter=Filter.ALL;query="";reverse=false;activeBatch=batch;seenBatch=batch.batchId;clearSel();scope.launch{localGrid.scrollToItem(0)}}
-    fun leave(){when{dateMenu->dateMenu=false;sheet!=null->dismiss();compare->compare=false;viewer!=null->viewer=null;searchOpen->stopSearch();selecting->clearSel();activeBatch!=null->activeBatch=null;tab!=Tab.CAMERA->goto(Tab.CAMERA)}}
+    fun showBatch(batch:LensSavedBatch){
+        goto(Tab.LOCAL)
+        if(activeBatch==null)batchReturn=GalleryReturn(filter,query,reverse,localGrid.firstVisibleItemIndex,localGrid.firstVisibleItemScrollOffset)
+        filter=Filter.ALL;query="";reverse=false;activeBatch=batch;seenBatch=batch.batchId;clearSel()
+        scope.launch{withFrameNanos{};localGrid.scrollToItem(0)}
+    }
+    fun closeBatch(){
+        val restore=batchReturn;activeBatch=null;batchReturn=null;clearSel()
+        if(restore!=null){filter=restore.filter;query=restore.query;reverse=restore.reverse
+            scope.launch{withFrameNanos{};if(localGrid.layoutInfo.totalItemsCount>0)localGrid.scrollToItem(restore.index.coerceAtMost(localGrid.layoutInfo.totalItemsCount-1),restore.offset)}
+        }
+    }
+    fun leave(){when{dateMenu->dateMenu=false;sheet!=null->dismiss();compare->compare=false;viewer!=null->viewer=null;searchOpen->stopSearch();selecting->clearSel();activeBatch!=null->closeBatch();tab!=Tab.CAMERA->goto(Tab.CAMERA)}}
     fun open(p:LensPhoto){viewer=p.id;send(LensAction.Open(src,p.id))}
     fun shift(delta:Int){val i=list.indexOfFirst{it.id==viewer};list.getOrNull(i+delta)?.let(::open)}
     fun changeRange(ids:Set<String>,wanted:Boolean){selecting=true;val subset=ids.mapNotNull{visibleById[it]};pickedMembers=changeVisibleSelection(pickedMembers,subset,if(wanted)ids else emptySet())}
@@ -241,7 +255,7 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
                                 } else if(activeBatch!=null)Text("本次保存 · "+activeBatch!!.successCount,color=I.fg,fontWeight=FontWeight.SemiBold,fontSize=24.sp,maxLines=1) else Text("本地",color=I.fg,fontWeight=FontWeight.SemiBold,fontSize=if(compactHeader)20.sp else 30.sp)
                             }
                             if(tab==Tab.CAMERA)Chip(if(m.cameraFamily==CameraFamily.INSTA_ACE_PRO)m.aceSourceStatus() else if(m.connection.demo)"演示相机" else m.connection.status,m.sourceReadable()){sheet=Sheet.CONNECTION}
-                            else if(activeBatch!=null)IconAct("close","关闭本批",{activeBatch=null}) else IconAct("plus","导入素材",{send(LensAction.ImportLocal)})
+                            else if(activeBatch!=null)IconAct("close","关闭本批",{closeBatch()}) else IconAct("plus","导入素材",{send(LensAction.ImportLocal)})
                             if(photos.isNotEmpty())IconAct("search","查找素材",{beginSearch()})
                             if(list.isNotEmpty())Chip("选择",false){selecting=true}
                         }
@@ -254,7 +268,7 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
                         Micro("已载入 ${scopedPhotos.size} 项中找到 ${list.size} 项",Modifier.padding(14.dp,5.dp))
                     }
                     if(selecting && hiddenCount>0) Row(Modifier.padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically){
-                        Micro("另 $hiddenCount 个原件隐藏",Modifier.weight(1f));Chip("查看全部已选",false){filter=Filter.ALL;query="";activeBatch=null;searchOpen=false;keyboard?.hide()}
+                        Micro("另 $hiddenCount 个原件隐藏",Modifier.weight(1f));Chip("查看全部已选",false){filter=Filter.ALL;query="";activeBatch=null;batchReturn=null;searchOpen=false;keyboard?.hide()}
                     }
                     if(photos.isNotEmpty() || query.isNotBlank() || filter!=Filter.ALL) {
                         Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically) {

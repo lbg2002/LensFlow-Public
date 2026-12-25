@@ -104,7 +104,7 @@ fun List<LensPhoto>.filterPhotos(filter:Filter,query:String,reverse:Boolean):Lis
             (filter==Filter.IMPORTS && shot.origin!=LocalOrigin.IMPORT) ||
             (filter==Filter.RESULTS && shot.origin!=LocalOrigin.DERIVATIVE) ||
             (filter==Filter.DOWNLOADS && shot.origin!=LocalOrigin.CAMERA_DOWNLOAD)) return@mapNotNull null
-        val byQuery=if(q.isEmpty() || dateTitle(shot.date).contains(q,true))shot.members else {
+        val byQuery=if(q.isEmpty() || shot.date.contains(q,true) || dateTitle(shot.date).contains(q,true))shot.members else {
             val matched=shot.members.filter{it.name.contains(q,true)}
             if(matched.isNotEmpty()) matched else if(shot.name.contains(q,true)) shot.members else emptyList()
         }
