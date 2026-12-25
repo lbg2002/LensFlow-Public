@@ -239,6 +239,10 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
     FollowThemeSystemBars(I.dark || focus!=null || compare)
     ViewerSystemBars(focus!=null || compare)
     BackHandler(enabled=dateMenu||sheet!=null || compare || viewer!=null || searchOpen||selecting||activeBatch!=null||tab!=Tab.CAMERA){leave()}
+    LaunchedEffect(tab,sheet,viewer,compare,m.cameraFamily) {
+        send(LensAction.AcePageVisible(tab==Tab.CAMERA && sheet==null && viewer==null && !compare &&
+            m.cameraFamily==CameraFamily.INSTA_ACE_PRO))
+    }
     LaunchedEffect(m.cameraEpoch,m.cameraFamily){if(src==Source.CAMERA){clearSel();viewer=null;filter=Filter.ALL;query="";searchOpen=false;dismiss()}}
     LaunchedEffect(src,rev){if(sheet==Sheet.DELETE)dismiss();if(src==Source.CAMERA||!m.localLoading){
         pickedMembers=pruneFrozenMembers(pickedMembers,photos)

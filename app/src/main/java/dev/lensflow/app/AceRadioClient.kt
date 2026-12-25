@@ -1,0 +1,101 @@
+package dev.lensflow.app
+
+import android.content.*
+import android.net.Network
+import android.os.*
+import dev.lensflow.ace.*
+import java.io.IOException
+import java.io.InputStream
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
+/** Bound only during a foreground handshake/session. Never reconnect a dead Binder in place. */
+internal class AceRadioClient(
+    private val app:Context,
+    private val network:Network,
+    private val expected:String?,
+    private val reply:(Result<AuthorizedAceWifi>)->Unit
+) : ServiceConnection, AuthorizedAceWifi {
+    private val main = Handler(Looper.getMainLooper())
+    private val closed = AtomicBoolean()
+    private var bound = false
+    private var delivered = false
+    private val lost = AtomicReference<(() -> Unit)?>(null)
+    @Volatile private var radio:IAceRadio? = null
+    override var fingerprint:String? = null
+        private set
+
+    fun bind():AceRadioClient {
+        val request = Intent(app,AceRadioService::class.java).setAction(UUID.randomUUID().toString())
+        bound = app.bindService(request,this,Context.BIND_AUTO_CREATE)
+        if (!bound) {
+            runCatching { app.unbindService(this) }
+            throw IOException("Cannot bind")
+        }
+        return this
+    }
+    override fun onServiceConnected(name:ComponentName, service:IBinder) {
+        if (closed.get() || radio != null) return
+        val remote = IAceRadio.Stub.asInterface(service)
+        radio = remote
+        try {
+            remote.start(network.networkHandle,expected,object:IAceEvents.Stub(){
+                override fun ready(key:String) {
+                    main.post {
+                        if (closed.get() || delivered) return@post
+                        if (!AcePairing.accepts(expected,key)) return@post failedConnection("相机身份不匹配")
+                        fingerprint = key
+                        delivered = true
+                        reply(Result.success(this@AceRadioClient))
+                    }
+                }
+                override fun failed(reason:String) { main.post { failedConnection(reason.take(80)) } }
+            })
+        } catch (e:Exception) { failedConnection("无法启动相机连接") }
+    }
+    override fun onServiceDisconnected(name:ComponentName) = failedConnection("影石无线模块意外退出，请重新连接")
+    override fun onBindingDied(name:ComponentName) = onServiceDisconnected(name)
+    override fun onNullBinding(name:ComponentName) = onServiceDisconnected(name)
+    private fun failedConnection(reason:String) {
+        if (closed.get()) return
+        close()
+        if (delivered) lost.get()?.invoke() else reply(Result.failure(IOException(reason)))
+    }
+    override fun setOnLost(listener:(()->Unit)?) {
+        lost.set(listener)
+        if (closed.get()) listener?.invoke()
+    }
+    private fun remote() = radio?.takeUnless { closed.get() } ?: throw IOException("Wireless session closed")
+    private inline fun <T> call(block:(IAceRadio)->T):T = try {
+        block(remote())
+    } catch (e:RemoteException) { throw IOException("Wireless service disconnected",e) }
+    override fun requireCurrentSession() {
+        if (!call { it.current() }) throw IOException("Camera changed")
+    }
+    override fun list(start:Int,limit:Int):WirelessListing {
+        val page = call { it.page(start,limit) } ?: throw IOException("Catalog unavailable")
+        val files = page.getStringArray("files") ?: throw IOException("Incomplete catalog")
+        return WirelessListing(files.map { WirelessObject(it) },page.getInt("total",-1))
+    }
+    override fun lookup(relativePath:String):WirelessObject? {
+        val data = call { it.metadata(relativePath) } ?: throw IOException("Metadata unavailable")
+        if (data.isEmpty()) return null
+        if (data.size != 2 || data[0] <= 0) throw IOException("Invalid metadata")
+        return WirelessObject(relativePath,data[0],data[1].takeIf { it > 0 })
+    }
+    override fun openOriginal(relativePath:String):InputStream {
+        val (input,output) = ParcelFileDescriptor.createReliablePipe()
+        try {
+            output.use { fd -> call { it.stream(relativePath,fd) } }
+            return ParcelFileDescriptor.AutoCloseInputStream(input)
+        } catch (e:Exception) { input.close(); throw e }
+    }
+    override fun cancelRead() { runCatching { radio?.cancel() } }
+    override fun close() {
+        if (!closed.compareAndSet(false,true)) return
+        radio = null
+        fun detach() { if (bound) { bound=false; runCatching { app.unbindService(this) } } }
+        if (Looper.myLooper() == Looper.getMainLooper()) detach() else main.post { detach() }
+    }
+}

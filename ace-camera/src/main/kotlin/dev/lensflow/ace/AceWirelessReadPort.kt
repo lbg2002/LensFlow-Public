@@ -8,9 +8,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /** App-owned contract, NOT the vendor SDK. A licensed implementation must supply the authenticated,
- * exact first-generation Ace Pro Wi-Fi session, no cellular fallback and no automatic reconnection.
+ * exact first-generation Ace Pro Wi-Fi session, no cellular fallback and no in-session retargeting.
  * The SAF-only build intentionally has no factory or default transport capable of creating one. */
 interface AuthorizedAceWifi : Closeable {
+    val fingerprint:String? get()=null
     /** Throw on link loss, model mismatch, camera authorization denial, recording or media swap.
      * Must represent this connection generation only, never automatically retarget another camera. */
     /** Vendor disconnect/card-change callback. Register after authorization; null unregisters.

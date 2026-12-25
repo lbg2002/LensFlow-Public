@@ -1,6 +1,12 @@
 package dev.lensflow.app
 
 import dev.lensflow.ace.AceWirelessReadPort
+import dev.lensflow.ace.AcePairing
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.LinkProperties
 import dev.lensflow.ace.binding.AceSdkBinding
 import dev.lensflow.ace.AceDirectorySession
 import android.app.AlertDialog
@@ -51,8 +57,8 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     private var usbGrant:Closeable?=null
     private var usbKey:String?=null
     private val visibleOnly=ConcurrentHashMap.newKeySet<String>()
-    fun resumeForeground(){foreground=true;if(!stop.get()){if(reader!=null)visiblePreviews(visiblePreviewIds);pumpLocalChecks()}}
-    fun pauseForeground(){foreground=false;burstEpoch.incrementAndGet();if(state.burstLoading)state=state.copy(burstLoading=false,burstMessage="已停止候选读取，请重新请求");stopPreviewRequests(true);localTrashFence.invalidate();downloadCancel?.set(true);if(visibleOnly.isNotEmpty()){val a=aceSession;if(a!=null)Thread({a.cancelRead()},"LensFlow-pause-copy").start()};if(state.playback!=null)state=state.copy(playback=null);if(wifiResource.get()!=null||wifiForegroundAttempt||aceRadio!=null||aceLinking)reset();visibleOnly.forEach{id->cancellation[id]?.let{token->if(transferOwner.cancel(id,token))queuedCancelled(id)}}}
+    fun resumeForeground(){if(!foreground)autoAce.resume();foreground=true;watchAce();if(!stop.get()){if(reader!=null)visiblePreviews(visiblePreviewIds);pumpLocalChecks()}}
+    fun pauseForeground(){foreground=false;stopAceWatch();burstEpoch.incrementAndGet();if(state.burstLoading)state=state.copy(burstLoading=false,burstMessage="已停止候选读取，请重新请求");stopPreviewRequests(true);localTrashFence.invalidate();downloadCancel?.set(true);if(visibleOnly.isNotEmpty()){val a=aceSession;if(a!=null)Thread({a.cancelRead()},"LensFlow-pause-copy").start()};if(state.playback!=null)state=state.copy(playback=null);if(wifiResource.get()!=null||wifiForegroundAttempt||aceRadio!=null||aceLinking)reset();visibleOnly.forEach{id->cancellation[id]?.let{token->if(transferOwner.cancel(id,token))queuedCancelled(id)}}}
     private var wifiForegroundAttempt=false
     private val wifiResource=java.util.concurrent.atomic.AtomicReference<Closeable?>(null)
     private var wifiSession:WifiAlbum?=null
@@ -81,9 +87,52 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     private var aceRadio:AceWirelessReadPort?=null
     private var aceHandshake:Closeable?=null
     private var aceLinking=false
+    private var currentAceKey:String?=null
+    private var acePageVisible=false
+    private val autoAce=AceAutoConnect()
+    private val connectivity by lazy { app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager }
+    private var listener:ConnectivityManager.NetworkCallback?=null
+    private fun pairedKey()=prefs.getString(AcePairing.PREF,null)?.takeIf(AcePairing::valid)
+    private fun stopAceWatch(){
+        listener?.let { runCatching { connectivity.unregisterNetworkCallback(it) } }
+        listener=null
+    }
+    private fun watchAce(){
+        if(!foreground || !acePageVisible || stop.get() || !state.aceMayConnectWifi() ||
+            !aceAllowed() || pairedKey()==null || autoAce.paused || pendingAcePicker!=null ||
+            CameraWifi(app).permissionNeeded()!=null) {
+            stopAceWatch()
+            return
+        }
+        if(listener!=null)return
+        val callback=object:ConnectivityManager.NetworkCallback(){
+            override fun onLinkPropertiesChanged(network:Network,lp:LinkProperties){
+                if(listener!==this || !foreground || !acePageVisible || stop.get() ||
+                    !state.aceMayConnectWifi() || !aceAllowed() || pendingAcePicker!=null ||
+                    cancellation.isNotEmpty() || !AceHotspot.matches(lp))return
+                val key=pairedKey() ?: return
+                if(runCatching{AceHotspot.select(connectivity,true)}.getOrNull()!=network)return
+                if(autoAce.begin(network.networkHandle))connectAce(expected=key,automatic=network)
+            }
+            override fun onLost(network:Network){
+                if(listener===this)autoAce.lost(network.networkHandle)
+            }
+        }
+        val request=NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build()
+        listener=callback
+        try{connectivity.registerNetworkCallback(request,callback,main)}
+        catch(e:RuntimeException){listener=null}
+    }
+    private fun forgetAce(){
+        prefs.edit().remove(AcePairing.PREF).apply()
+        autoAce.pause()
+        stopAceWatch()
+        state=state.copy(aceRemembered=false)
+    }
     private val handshakeLimit=90_000L
     private var aceTimeout:Runnable?=null
     private fun stopRadio(){
+        currentAceKey=null
         aceTimeout?.let(main::removeCallbacks);aceTimeout=null;aceLinking=false
         val pending=aceHandshake;val radio=aceRadio;aceHandshake=null;aceRadio=null
         if(pending!=null || radio!=null)Thread({runCatching{pending?.close()};runCatching{radio?.close()}},"LensFlow-radio-close").start()
@@ -102,10 +151,10 @@ internal class LensController(private val act:MainActivity,private val pick:()->
             if(allow)edit.putInt(AcePrivacyPolicy.PREF_KEY,AcePrivacyPolicy.NOTICE_REVISION)else edit.remove(AcePrivacyPolicy.PREF_KEY)
             // Gate uses in-memory SharedPreferences immediately. Never accept without explicit choice.
             edit.apply()
-            if(!allow && (aceRadio!=null||aceLinking))reset()
+            if(!allow){forgetAce();if(aceRadio!=null||aceLinking)reset()}
             say(if(allow)"已记录影石 SDK 同意。仅在您主动连接时启动。" else "影石 SDK 功能未启用；目录和其他相机功能仍可用。")
         }
-        val msg=AcePrivacyPolicy.DISCLOSURE+(if(accepted)"\n\n当前已同意。若撤回，将关闭正在使用的影石无线会话；如需立即停止已初始化 SDK 的整个进程，请退出并通过系统停止本应用。" else "\n\n只有选择同意后才允许启动影石 SDK，不同意也可继续使用其他功能。")
+        val msg=AcePrivacyPolicy.DISCLOSURE+(if(accepted)"\n\n当前已同意。若撤回，将清除记住的相机并关闭正在使用的影石无线会话；如需立即停止已初始化 SDK 的整个进程，请退出并通过系统停止本应用。" else "\n\n只有选择同意后才允许启动影石 SDK，不同意也可继续使用其他功能。")
         val dialog=AlertDialog.Builder(act).setTitle("影石 SDK 隐私与用户选择").setMessage(msg)
             .setNeutralButton("阅读影石隐私政策",null)
         if(accepted){
@@ -123,35 +172,54 @@ internal class LensController(private val act:MainActivity,private val pick:()->
                 .onFailure{say("无法打开浏览器。请手动访问影石官网隐私政策。")}
         }
     }
-    private fun connectAce(){
-        if(state.cameraFamily!=CameraFamily.INSTA_ACE_PRO || cancellation.isNotEmpty() || state.connection.busy)return
-        if(!AceSdkBinding.available)return say("此构建不包含影石官方无线模块；仍可选择素材文件夹")
-        if(!aceAllowed()){showAcePrivacy();return}
+    private fun connectAce(remember:Boolean=false,expected:String?=null,automatic:Network?=null){
+        if(!foreground || cancellation.isNotEmpty() || !state.aceMayConnectWifi())return
+        if(!aceAllowed()){if(automatic==null)showAcePrivacy();return}
+        stopAceWatch()
         val g=reset();aceLinking=true
-        state=state.copy(connection=state.connection.copy(name="Insta360 Ace Pro",busy=true,status="等待机身授权",detail="请先连接相机 Wi-Fi，并在机身确认读取"))
-        val once=AtomicBoolean()
-        fun failure(){if(valid(g)){reset();say("未取得 Ace Pro 无线只读会话。请确认 Wi-Fi、机身授权及局域网权限，再重试。")}}
-        val timeout=Runnable{if(valid(g) && aceLinking)failure()};aceTimeout=timeout;main.postDelayed(timeout,handshakeLimit)
+        state=state.copy(status=null,connection=state.connection.copy(name="Insta360 Ace Pro",busy=true,
+            status="等待机身授权",detail="请先连接相机 Wi-Fi，并在机身确认读取"))
+        fun failure(reason:String){
+            if(valid(g)){reset();say(reason);watchAce()}
+        }
+        val timeout=Runnable{if(valid(g)&&aceLinking)failure("相机连接超时，请确认机身授权")}
+        aceTimeout=timeout;main.postDelayed(timeout,handshakeLimit)
         fun launch(){
-            if(!valid(g)||!aceAllowed()){if(valid(g))failure();return}
-            try{aceHandshake=AceSdkBinding.connect(act){result->
-                // Always deliver or discard a connection even if Activity was destroyed.
-                val link=result.getOrNull()
-                main.post{
-                    if(!once.compareAndSet(false,true)||!valid(g)){if(link!=null)Thread({runCatching{link.close()}},"LensFlow-stale-radio").start()}
-                    else if(link==null)failure()
-                    else{aceTimeout?.let(main::removeCallbacks);aceTimeout=null;aceLinking=false
-                        val session=AceWirelessReadPort(link);aceRadio=session;reader=session
-                        try{session.setOnLost{main.post{if(valid(g)&&aceRadio===session){reset();say("影石无线连接或存储卡已变化，已停止读取")}}}}
-                        catch(e:Exception){failure();return@post}
-                        state=state.copy(connection=state.connection.copy(busy=true,online=true,status="已授权，只读",detail="正在读取相机目录"))
-                        radioPage(session,g,true)
-                    }
+            if(!valid(g))return
+            if(!foreground || !aceAllowed() || CameraWifi(app).permissionNeeded()!=null ||
+                (automatic!=null && (pairedKey()!=expected || !acePageVisible))){
+                failure("未取得影石无线连接授权");return
+            }
+            try {
+                val selected=AceHotspot.select(connectivity,automatic!=null)
+                if(selected==null || (automatic!=null && automatic!=selected)){
+                    failure("请先在手机 Wi-Fi 设置中连上相机热点");return
                 }
-            }}catch(e:Exception){failure()}
+                autoAce.mark(selected.networkHandle)
+                aceHandshake=AceRadioClient(app,selected,expected){result->
+                    val link=result.getOrNull()
+                    val key=link?.fingerprint
+                    if(!valid(g) || !foreground || !aceAllowed() || !AcePairing.accepts(expected,key) || link==null){
+                        link?.close()
+                        failure(result.exceptionOrNull()?.message ?: "相机身份或授权已变化")
+                    }else{
+                        aceTimeout?.let(main::removeCallbacks);aceTimeout=null;aceLinking=false
+                        val session=AceWirelessReadPort(link)
+                        aceRadio=session;reader=session;currentAceKey=key
+                        session.setOnLost{main.post{if(valid(g)&&aceRadio===session){
+                            reset();say("影石无线连接或存储卡已变化，已停止读取");watchAce()
+                        }}}
+                        state=state.copy(connection=state.connection.copy(busy=true,online=true,status="已授权，只读",detail="正在读取相机目录"))
+                        radioPage(session,g,true,if(remember)key else null)
+                    }
+                }.bind()
+            }catch(e:Exception){failure("无法启动无线连接，请检查 Wi-Fi 和局域网权限")}
         }
         val perm=CameraWifi(app).permissionNeeded()
-        if(perm==null)launch() else act.requestLan(perm){if(valid(g)){if(it)launch() else failure()}}
+        if(perm==null)launch()
+        else if(automatic!=null)failure("局域网权限已失效，请手动连接")
+        else try{act.requestLan(perm){if(it)launch() else failure("未授权局域网访问")}}
+        catch(e:RuntimeException){failure("无法申请局域网权限，请检查系统设置")}
     }
     /** Worker-owned incremental catalog presentation. Re-evaluate the affected pairing closure
      * only; keep untouched row metadata and stable render IDs. Never infer missing rows from a partial page. */
@@ -203,17 +271,23 @@ internal class LensController(private val act:MainActivity,private val pick:()->
             }
         }
     }
-    private fun radioPage(s:AceWirelessReadPort,g:Long,first:Boolean=false){
+    private fun radioPage(s:AceWirelessReadPort,g:Long,first:Boolean=false,rememberKey:String?=null){
         if(!valid(g)||aceRadio!==s||(!first&&(!state.aceHasMore||state.connection.busy)))return
         state=state.copy(connection=state.connection.copy(busy=true))
         val prior=camera;val p=pagePresentation
         work{try{
             val page=s.nextPage(36);val replaced=page.items.mapTo(hashSetOf()){it.ref};val all=LinkedHashMap(prior.filterValues{it.ref !in replaced});for(a in page.items)all[assetId(a)]=a
             val photos=mergePage(p,page.items,radio=true);val more=page.more&&all.size<3600
-            ui{if(valid(g)){camera=all;state=state.copy(camera=photos,aceHasMore=more,cameraRevision=state.cameraRevision+1,
+            ui{if(valid(g) && aceRadio===s && aceAllowed()){
+                if(rememberKey!=null && rememberKey==currentAceKey){
+                    prefs.edit().putString(AcePairing.PREF,rememberKey).apply()
+                    autoAce.enable()
+                    state=state.copy(aceRemembered=true)
+                }
+                camera=all;state=state.copy(camera=photos,aceHasMore=more,cameraRevision=state.cameraRevision+1,
                 connection=state.connection.copy(online=true,busy=false,status="已授权，只读",detail="Ace Pro · 只读 Wi-Fi"),
                 status=if(page.capped||page.more&&!more)"目录达到本轮安全上限" else null)}}
-        }catch(e:Exception){ui{if(valid(g)){reset();say("无线目录发生变化或连接中断，请重连；未修改相机")}}}}
+        }catch(e:Exception){ui{if(valid(g)){reset();say("无线目录发生变化或连接中断，请重连；未修改相机");watchAce()}}}}
     }
     private var pendingAcePicker:Long?=null
     private var aceTree:Uri?=null
@@ -224,12 +298,12 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     private fun chooseFamily(family:CameraFamily){
         if(family==state.cameraFamily)return
         if(cancellation.isNotEmpty()){say("请先完成或取消当前传输");return}
-        reset();state=state.copy(cameraFamily=family,camera=emptyList(),status=null)
+        stopAceWatch();reset();state=state.copy(cameraFamily=family,camera=emptyList(),status=null)
         prefs.edit().putString("cameraFamily",family.name).apply()
     }
     private fun pickAce(){
         if(state.cameraFamily!=CameraFamily.INSTA_ACE_PRO || cancellation.isNotEmpty() || state.connection.busy)return
-        pendingAcePicker=sessionGeneration.get();acePicker()
+        stopAceWatch();pendingAcePicker=sessionGeneration.get();acePicker()
     }
     fun onAceDirectoryPicked(uri:Uri?){
         val gen=pendingAcePicker;pendingAcePicker=null
@@ -319,7 +393,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         glass=runCatching { GlassChoice.valueOf(prefs.getString("glass","AUTO")!!) }.getOrDefault(GlassChoice.AUTO),
         columns=prefs.getInt("cols",3).coerceIn(2,6), preset=prefs.getString("preset",defaultPresets.first()).orEmpty(),
         presets=choices(),promptByApp=appPrompts(),lastCameraAddress=prefs.getString("lastWifi",null),destination=tree()?.let{runCatching{android.provider.DocumentsContract.getTreeDocumentId(it).substringAfterLast('/').substringAfterLast(':')}.getOrNull()?.takeIf{it.isNotBlank()}?:"已授权目录"} ?: "本地相册（Pictures / Movies）",shareTarget=prefs.getString("app",null))
-    var state by mutableStateOf(LensScreenState(pickCollectionIds=prefs.getStringSet("pickCollection-v1",emptySet()).orEmpty().toSet(),jpegPrivacyReady=true,aceSdkAvailable=AceSdkBinding.available,cameraFamily=runCatching{CameraFamily.valueOf(prefs.getString("cameraFamily",if(BuildConfig.PRIVATE_CAMERA_EDITION)"CANON_R50" else "INSTA_ACE_PRO")!!)}.getOrDefault(CameraFamily.CANON_R50),demoAvailable=DemoArchive.enabled,settings=settings(),connection=LensConnection(usbEnabled=true,wifiEnabled=BuildConfig.PRIVATE_CAMERA_EDITION,wifiAlbumEnabled=ApprovedWifiProfiles.active!=null)))
+    var state by mutableStateOf(LensScreenState(pickCollectionIds=prefs.getStringSet("pickCollection-v1",emptySet()).orEmpty().toSet(),jpegPrivacyReady=true,aceSdkAvailable=AceSdkBinding.available,aceRemembered=pairedKey()!=null,cameraFamily=runCatching{CameraFamily.valueOf(prefs.getString("cameraFamily",if(BuildConfig.PRIVATE_CAMERA_EDITION)"CANON_R50" else "INSTA_ACE_PRO")!!)}.getOrDefault(CameraFamily.CANON_R50),demoAvailable=DemoArchive.enabled,settings=settings(),connection=LensConnection(usbEnabled=true,wifiEnabled=BuildConfig.PRIVATE_CAMERA_EDITION,wifiAlbumEnabled=ApprovedWifiProfiles.active!=null)))
         private set
     private fun ui(f:()->Unit){if(!stop.get()) main.post{if(!stop.get())f()}}
     private fun work(f:()->Unit){if(!stop.get()) io.execute {try{f()}catch(e:Exception){ui{say(e.message?.take(200)?:"操作未完成")}}}}
@@ -1109,7 +1183,9 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     }
     fun dispatch(e:LensAction){try{when(e){
         is LensAction.ChooseCamera->chooseFamily(e.family)
-        LensAction.ConnectAceWifi->connectAce()
+        is LensAction.ConnectAceWifi->connectAce(remember=e.remember)
+        LensAction.ForgetAce->{if(!state.connection.busy){forgetAce();say("已忘记相机，自动连接已关闭")}}
+        is LensAction.AcePageVisible->{acePageVisible=e.visible;watchAce()}
         LensAction.OpenDirectorySource->{if(cancellation.isEmpty()&&!state.connection.busy){chooseFamily(CameraFamily.INSTA_ACE_PRO);pickAce()}else say("请先完成当前任务")}
         LensAction.ConnectUsbSource->{if(cancellation.isEmpty()&&!state.connection.busy){chooseFamily(CameraFamily.CANON_R50);connect(ConnectMethod.USB,null)}else say("请先完成当前任务")}
         LensAction.ReconcileTransfers->reconcileTransfers()
@@ -1129,9 +1205,9 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         is LensAction.LinkDerivative->{val original=copies[e.originalMemberId];val derivative=copies[e.derivativeMemberId]
             if(original==null||derivative==null||original.id==derivative.id||derivative.origin!="derivative"||original.origin=="derivative")say("请选择一份已有的本地原图和一份独立处理结果")
             else{prefs.edit().putString("originOf:"+derivative.id,original.id).apply();reloadLocal();say("已关联，仅更新资料，未修改原图或结果文件")}}
-        is LensAction.Connect->connect(e.method,e.address); LensAction.Disconnect->{reset();say("已断开")}
+        is LensAction.Connect->connect(e.method,e.address); LensAction.Disconnect->{if(state.cameraFamily==CameraFamily.INSTA_ACE_PRO){autoAce.pause();stopAceWatch()};reset();say("已断开")}
         LensAction.Refresh->{val current=usb;val w=wifiSession;val g=sessionGeneration.get()
-            if(state.cameraFamily==CameraFamily.INSTA_ACE_PRO){if(cancellation.isEmpty()&&!state.connection.busy)if(aceRadio!=null){reset();say("已结束上一次无线会话。请重新选择影石无线连接并确认本次授权")} else aceTree?.let{openAce(it)}?:pickAce()} else if(current!=null&&cancellation.isEmpty()){connect(ConnectMethod.USB,null)} else if(w!=null&&cancellation.isEmpty()){reset();say("已断开旧无线会话，请重新选择连接并确认")} else reloadLocal()}
+            if(state.cameraFamily==CameraFamily.INSTA_ACE_PRO){if(cancellation.isEmpty()&&!state.connection.busy)if(aceRadio!=null){val key=currentAceKey;reset();if(key!=null)connectAce(expected=key)} else aceTree?.let{openAce(it)}?:pickAce()} else if(current!=null&&cancellation.isEmpty()){connect(ConnectMethod.USB,null)} else if(w!=null&&cancellation.isEmpty()){reset();say("已断开旧无线会话，请重新选择连接并确认")} else reloadLocal()}
         LensAction.ImportLocal->pick();is LensAction.Thumbnail->thumb(e.photoId);is LensAction.RequestDetail->detail(e.photoId);is LensAction.LoadInfo->loadInfo(e.source,e.photoId)
         is LensAction.Open->if(e.source==Source.CAMERA)thumb(e.photoId)else Unit
         is LensAction.Favorite->{
@@ -1260,6 +1336,6 @@ internal class LensController(private val act:MainActivity,private val pick:()->
             }
         }
     }
-    fun close(){foreground=false;stopPreviewRequests(false);aceConsentDialog?.dismiss();aceConsentDialog=null;downloadCancel?.set(true);stopAce();stopWifi();localTrashFence.invalidate();stop.set(true);sessions.invalidate();cancelOwnedTransfers();usbGrant?.close();val s=usb;usb=null
+    fun close(){foreground=false;stopAceWatch();stopPreviewRequests(false);aceConsentDialog?.dismiss();aceConsentDialog=null;downloadCancel?.set(true);stopAce();stopWifi();localTrashFence.invalidate();stop.set(true);sessions.invalidate();cancelOwnedTransfers();usbGrant?.close();val s=usb;usb=null
         thumbs.shutdownNow();io.shutdownNow();libraryIo.shutdownNow();libraryChecksIo.shutdownNow();Thread({runCatching{s?.close()};runCatching{db.close()}},"LensFlow-close").start()}
 }

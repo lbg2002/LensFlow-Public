@@ -51,7 +51,7 @@ data class LensScreenState(
     val settings:LensSettings = LensSettings(), val deleteReview:DeleteReview? = null,
     val shareApps:List<ShareApp> = emptyList(), val status:String? = null,
     val cameraRevision:Long = 0, val localRevision:Long = 0, val cacheStatus:String? = null, val localLoading:Boolean = false, val demoAvailable:Boolean = false,
-    val cameraFamily:CameraFamily = CameraFamily.CANON_R50, val aceHasMore:Boolean = false, val aceFolderLabel:String? = null, val playback:LensPlayback? = null, val aceSdkAvailable:Boolean = false,
+    val cameraFamily:CameraFamily = CameraFamily.CANON_R50, val aceHasMore:Boolean = false, val aceFolderLabel:String? = null, val playback:LensPlayback? = null, val aceSdkAvailable:Boolean = false, val aceRemembered:Boolean = false,
     val cameraEpoch:Long=0L,val lastSavedBatch:LensSavedBatch?=null,val shareTargetLoading:Boolean=false,val shareTargetKey:String?=null,val cameraPreviews:Map<String,String> = emptyMap(),val jpegPrivacyReady:Boolean=false,
     val pickCollectionIds:Set<String> = emptySet(),val burstCandidateIds:Set<String> = emptySet(),val burstSource:Source?=null,val burstMessage:String?=null,val burstLoading:Boolean=false
 )
@@ -60,7 +60,9 @@ sealed interface LensAction {
     object PickAceDirectory:LensAction
     object OpenDirectorySource:LensAction
     object ConnectUsbSource:LensAction
-    object ConnectAceWifi:LensAction
+    data class ConnectAceWifi(val remember:Boolean):LensAction
+    object ForgetAce:LensAction
+    data class AcePageVisible(val visible:Boolean):LensAction
     object MoreAce:LensAction
     data class PlayLocalVideo(val source:Source,val photoId:String,val preferProxy:Boolean):LensAction
     object ClosePlayback:LensAction
@@ -200,7 +202,7 @@ internal fun LensScreenState.canPlayVideo(source:Source):Boolean =
 internal fun LensScreenState.shareNeedsLocalOriginal(source:Source,members:List<LensMember>):Boolean =
     source==Source.CAMERA && cameraFamily==CameraFamily.INSTA_ACE_PRO && aceFolderLabel==null && members.isNotEmpty()
 
-/** The disclosure is per attempt: never persist acceptance, and reject a stale confirm. */
+/** Both manual and remembered requests must reject a stale source or active session. */
 internal fun LensScreenState.aceMayConnectWifi():Boolean =
     cameraFamily==CameraFamily.INSTA_ACE_PRO && aceSdkAvailable && !connection.online &&
         !connection.busy && aceFolderLabel==null && !connection.demo

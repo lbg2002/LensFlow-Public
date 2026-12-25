@@ -159,7 +159,7 @@ private fun glassLabel(t:GlassChoice)=if(t==GlassChoice.SAVER)"降低透明度" 
                                 Act(if(m.aceWireless())"重新连接" else "刷新当前来源",{send(LensAction.Refresh);dismiss()},primary=true,modifier=Modifier.fillMaxWidth())
                                 Act("关闭当前来源",{send(LensAction.Disconnect);dismiss()},modifier=Modifier.fillMaxWidth())
                             }
-                            Body(if(m.aceWireless())"重新连接需要再次机身授权。" else "切换来源前请关闭当前来源。")
+                            Body(if(m.aceWireless())"重新连接时会核对机身身份和授权。" else "切换来源前请关闭当前来源。")
                         }else{
                             if(m.aceSdkAvailable){
                                 Body("先连接相机 Wi-Fi，并在机身确认授权。首次使用需同意影石 SDK 隐私说明；不同意仍可读取素材文件夹。")
@@ -167,6 +167,9 @@ private fun glassLabel(t:GlassChoice)=if(t==GlassChoice.SAVER)"降低透明度" 
                             }else Body("Wi-Fi 直连不可用：此构建未接入获授权的影石 SDK。")
                             Act("选择素材文件夹",{send(LensAction.PickAceDirectory);dismiss()},primary=!m.aceSdkAvailable,modifier=Modifier.fillMaxWidth())
                             Body("可选手机或读卡器中的拍摄目录。")
+                        }
+                        if(m.aceRemembered)TextButton(onClick={send(LensAction.ForgetAce)},enabled=!m.connection.busy){
+                            Text("忘记相机并关闭自动连接")
                         }
                     }else{
                     Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
@@ -367,13 +370,19 @@ private fun glassLabel(t:GlassChoice)=if(t==GlassChoice.SAVER)"降低透明度" 
     if(confirmAceWifi) {
         AlertDialog(
             onDismissRequest={confirmAceWifi=false},
-            title={Text("允许本次无线只读连接？")},
-            text={Text("相机热点里的其他设备可能看到传输的照片与视频；不要在公共 Wi-Fi 使用。将仅访问完成机身授权的这一台相机，且只读。")},
-            dismissButton={TextButton(onClick={confirmAceWifi=false}){Text("取消")}},
+            title={Text("允许无线只读连接？")},
+            text={Text("请仅使用相机热点，其他设备可能看到传输内容。记住后将用机身指纹替换上次记录，手机连上相机热点时，回到相机页会自动核对机身和授权。不保存 Wi-Fi 密码。")},
+            dismissButton={
+                TextButton(onClick={confirmAceWifi=false}){Text("取消")}
+                TextButton(onClick={
+                    confirmAceWifi=false
+                    if(m.aceMayConnectWifi()){send(LensAction.ConnectAceWifi(false));dismiss()}
+                },enabled=m.aceMayConnectWifi()){Text("仅本次允许")}
+            },
             confirmButton={TextButton(onClick={
                 confirmAceWifi=false
-                if(m.aceMayConnectWifi()){send(LensAction.ConnectAceWifi);dismiss()}
-            },enabled=m.aceMayConnectWifi()){Text("仅本次允许并连接")}}
+                if(m.aceMayConnectWifi()){send(LensAction.ConnectAceWifi(true));dismiss()}
+            },enabled=m.aceMayConnectWifi()){Text("记住并连接")}}
         )
     }
 

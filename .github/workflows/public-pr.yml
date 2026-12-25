@@ -34,3 +34,31 @@ jobs:
           test -n "$apk"
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" | grep "name='dev.lensflow.app.community.preview'"
           if "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "$apk"; then echo 'compact must remain unsigned'; exit 1; fi
+
+  full-upgrade-baseline:
+    if: github.event_name == 'push' && github.repository == 'lbg2002/LensFlow-Public'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "build-tools;36.0.0"
+          log-accepted-android-sdk-licenses: false
+      - name: Verify published Full ARM64 upgrade baseline
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          apk=LensFlow-Full-0.5.0-ARM64.apk
+          curl --fail --silent --show-error --location --proto '=https' --retry 3 --output "$apk" "https://github.com/lbg2002/LensFlow-Public/releases/download/v0.5.0/$apk"
+          echo "f201e045ba9cdc659d5ec1516cf75cd16be45ec980c230d542c52ed0f9aada81  $apk" | sha256sum --check
+          bt="$ANDROID_HOME/build-tools/36.0.0"
+          "$bt/apksigner" verify --print-certs "$apk" > baseline.txt
+          certs=$(sed -n 's/^Signer #[0-9]\+ certificate SHA-256 digest: //p' baseline.txt)
+          test "$certs" = "3feaccf8f9f31f7944a287603c1deb05db96085501cc70fd10fd54e4c01c284b"
+          "$bt/aapt" dump badging "$apk" > package.txt
+          grep -F "package: name='dev.lensflow.app.preview.compact.ace.sdk' versionCode='9' versionName='0.5.0'" package.txt
+          echo "Verified v0.5.0 signer SHA-256: $certs"

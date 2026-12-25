@@ -1,6 +1,6 @@
 package dev.lensflow.ace.binding
 
-import android.app.Activity
+import dev.lensflow.ace.AcePairing
 import android.app.Application
 import android.content.Context
 import android.net.ConnectivityManager
@@ -37,7 +37,7 @@ object AceSdkBinding {
     private var initialized=false
     private val claimed=AtomicReference<Any?>()
     private val main=Handler(Looper.getMainLooper())
-    fun connect(activity:Activity,reply:(Result<AuthorizedAceWifi>)->Unit):Closeable {
+    fun connect(app:Application, network:Network, expected:String?,reply:(Result<AuthorizedAceWifi>)->Unit):Closeable {
         val finished=AtomicBoolean();val cancelled=AtomicBoolean()
         fun notify(r:Result<AuthorizedAceWifi>){
             if(finished.compareAndSet(false,true)) main.post {
@@ -46,28 +46,49 @@ object AceSdkBinding {
         }
         val token=Any()
         fun releaseClaim(){claimed.compareAndSet(token,null)}
-        if(!claimed.compareAndSet(null,token)){notify(Result.failure(IOException("Ace Wi-Fi session already active")));return Closeable{}}
-        val cm=activity.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val network=cm.activeNetwork
-        if(network==null || cm.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)!=true) {
-            releaseClaim();notify(Result.failure(IOException("Connect the phone to the camera Wi-Fi in Android settings first")));return Closeable{}
+        val cm=app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        if(cm.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)!=true) {
+            notify(Result.failure(IOException("请先连接相机 Wi-Fi")));return Closeable{}
         }
-        val app=activity.application
         try {
-            synchronized(this){ if(!initialized){ InstaCameraSDK.init(app){};initialized=true } }
-        } catch(t:Throwable){releaseClaim();notify(Result.failure(IOException("Camera SDK initialization failed")));return Closeable{}}
+            synchronized(this) {
+                if(!initialized) {
+                    InstaCameraSDK.init(app) {
+                        fileDir = app.filesDir.absolutePath
+                        cacheDir = app.cacheDir.absolutePath
+                    }
+                    initialized=true
+                }
+            }
+        } catch(t:Throwable) {
+            notify(Result.failure(IOException("影石 SDK 初始化失败")))
+            return Closeable{}
+        }
         val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
         val session=AtomicReference<AuthorizedAceWifi?>()
         val job=scope.launch {
             var camera:CameraDevice?=null
+            var problem="上次无线会话尚未释放，请稍后再试"
             try {
-                val device=CameraDevice.get(ConnectType.WIFI);camera=device
+                // Closing the old binding may still be draining a disconnect.
+                withTimeout(5000){while(!claimed.compareAndSet(null,token))delay(100)}
+                problem="连接失败，请检查相机热点和局域网权限"
+                val device=withContext(Dispatchers.Main.immediate){
+                    CameraDevice.get(ConnectType.WIFI).also { camera=it }
+                }
                 withTimeout(20000){device.connect(network.networkHandle).getOrThrow()}
+                problem="当前设备不是初代 Ace Pro"
                 if(device.system.getCameraType().getOrThrow()!=CameraType.ACE_PRO)throw IOException("The selected device is not the first-generation Ace Pro")
+                problem="请在相机上确认授权后重试"
                 if(withTimeout(20000){device.checkAuthorization().getOrThrow()}!=AuthorizationStatus.AUTHORIZED)
                     throw IOException("Camera authorization is required; confirm it on the camera and reconnect")
+                problem="未能核对相机身份"
                 val serial=device.system.getSerialNumber().getOrThrow()
                 if(serial.isBlank() || serial=="-")throw IOException("Camera identity is not available")
+                val key=AcePairing.fingerprint(serial)
+                problem="这不是已记住的相机，请手动确认连接"
+                if(!AcePairing.accepts(expected,key))throw IOException(problem)
+                problem="无法访问相机存储卡，请检查卡状态和 Wi-Fi"
                 val storage=withTimeout(8000){device.system.fetchStorageDataList().getOrThrow()}
                 if(storage.isEmpty() || storage.none{it.state==StorageData.State.PASS})throw IOException("Camera storage not available")
                 val link=OfficialAceSession(cm,network,device,serial,storage){releaseClaim()}
@@ -76,7 +97,7 @@ object AceSdkBinding {
             }catch(t:Throwable) {
                 withContext(NonCancellable){camera?.let{runCatching{withTimeout(3000){it.disconnect()}};runCatching{it.release()}}}
                 releaseClaim()
-                notify(Result.failure(IOException("Ace connection failed: "+(if(t is IOException)t.message else "SDK connection or authorization error"))))
+                notify(Result.failure(IOException(problem)))
             }
         }
         job.invokeOnCompletion { if(session.get()==null)releaseClaim() }
@@ -84,6 +105,7 @@ object AceSdkBinding {
     }
 }
 private class OfficialAceSession(private val cm:ConnectivityManager,private val network:Network,private val device:CameraDevice,private val serial:String,initialStorage:List<StorageData>,private val released:()->Unit):AuthorizedAceWifi {
+    override val fingerprint=AcePairing.fingerprint(serial)
     private val dead=AtomicBoolean();private val closed=AtomicBoolean()
     private val currentHttp=AtomicReference<HttpURLConnection?>()
     private val ioEpoch=java.util.concurrent.atomic.AtomicLong()
@@ -107,14 +129,14 @@ private class OfficialAceSession(private val cm:ConnectivityManager,private val 
         if(cm.getLinkProperties(network)?.routes?.none{!it.hasGateway() && it.matches(numericAddress)}!=false)
             throw IOException("Camera endpoint is not directly on the selected Wi-Fi link")
         device.registerDisconnectListener(disconnectListener)
-        device.system.registerStorageStatusListener(storageMonitor)
-        try{cm.registerNetworkCallback(NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(),networkMonitor);monitoring=true}
-        catch(t:Throwable){device.system.unregisterStorageStatusListener(storageMonitor);device.unregisterDisconnectListener(disconnectListener);throw t}
+        try{device.system.registerStorageStatusListener(storageMonitor)
+            cm.registerNetworkCallback(NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(),networkMonitor);monitoring=true}
+        catch(t:Throwable){runCatching{device.system.unregisterStorageStatusListener(storageMonitor)};runCatching{device.unregisterDisconnectListener(disconnectListener)};throw t}
     }
     override fun setOnLost(listener:(()->Unit)?){onLost.set(listener);if(dead.get())listener?.invoke()}
     private fun invalidate(){ if(dead.compareAndSet(false,true)){cancelRead();onLost.get()?.invoke()} }
     override fun requireCurrentSession(){
-        if(dead.get() || closed.get() || cm.activeNetwork!=network || cm.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)!=true ||
+        if(dead.get() || closed.get() || cm.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)!=true ||
             !device.isConnected() || runBlocking{withTimeout(5000){device.capture.isWorking()}} || device.system.getStorageDataList().getOrNull()!=storage || device.system.getCameraType().getOrNull()!=CameraType.ACE_PRO || device.system.getSerialNumber().getOrNull()!=serial ||
             URI(device.file.getEndpoint())!=endpoint){invalidate();throw IOException("Ace Wi-Fi session changed")}
     }
