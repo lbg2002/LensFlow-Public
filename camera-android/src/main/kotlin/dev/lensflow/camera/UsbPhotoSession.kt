@@ -28,7 +28,7 @@ class UsbPhotoSession internal constructor(
     private val released = AtomicBoolean(false)
     private val issued = HashMap<Ref, Issued>()
     private var generation = 0L
-    private var scan:Iterator<Issued>?=null
+    private var scan:Iterator<Issued?>?=null
     private var incomplete=false
     private var finished=false
 
@@ -43,7 +43,7 @@ class UsbPhotoSession internal constructor(
 
     /** MTP returns whole directory handle arrays; we only perform bounded per-object metadata
      * reads between user-visible pages, and never treat a handle as persistent across scans. */
-    private fun entries(gen:Long):Sequence<Issued> = sequence {
+    private fun entries(gen:Long):Sequence<Issued?> = sequence {
         val storage=device.storageIds?:throw IOException("相机没有返回存储卡目录")
         val q=ArrayDeque<Folder>()
         storage.distinct().forEach{q.add(Folder(it,-1,0))}
@@ -52,23 +52,25 @@ class UsbPhotoSession internal constructor(
         scan@ while(q.isNotEmpty()){
             checkLive()
             val f=q.removeFirst()
-            if(!visited.add(f.storage to f.parent)){incomplete=true;continue}
+            if(!visited.add(f.storage to f.parent)){incomplete=true;yield(null);continue}
             if(visited.size>CameraLimits.MAX_DIRECTORIES||f.depth>CameraLimits.MAX_DEPTH){incomplete=true;break}
             val handles=device.getObjectHandles(f.storage,0,f.parent)
-            if(handles==null){incomplete=true;continue}
+            if(handles==null){incomplete=true;yield(null);continue}
+            if(handles.isEmpty()){yield(null);continue}
             for(h in handles){
                 if(++examined>CameraLimits.MAX_OBJECTS||accepted>=CameraLimits.MAX_ASSETS){incomplete=true;break@scan}
                 if(!valid.get()||Thread.currentThread().isInterrupted)throw IOException("目录读取已中断")
-                if(!seenHandles.add(f.storage to h)){incomplete=true;continue}
+                if(!seenHandles.add(f.storage to h)){incomplete=true;yield(null);continue}
                 val info=device.getObjectInfo(h)
                 if(info==null||info.storageId!=f.storage||info.objectHandle!=h||
-                     !(info.parent==f.parent||(f.parent==-1&&info.parent==0))){incomplete=true;continue}
+                     !(info.parent==f.parent||(f.parent==-1&&info.parent==0))){incomplete=true;yield(null);continue}
                 if(info.format==MtpConstants.FORMAT_ASSOCIATION){
-                    if(q.size+visited.size>=CameraLimits.MAX_DIRECTORIES){incomplete=true;continue}
-                    q.add(Folder(f.storage,h,f.depth+1));continue
+                    if(q.size+visited.size>=CameraLimits.MAX_DIRECTORIES){incomplete=true;yield(null);continue}
+                    q.add(Folder(f.storage,h,f.depth+1));yield(null);continue
                 }
                 val ref=Ref(epoch,f.storage.toString(),f.parent.toString(),"$gen:$h")
-                val a=meta(info,ref)?:continue
+                val a=meta(info,ref)
+                if(a==null){yield(null);continue}
                 accepted++;yield(Issued(f.storage,info.parent,h,a))
             }
         }
@@ -79,8 +81,10 @@ class UsbPhotoSession internal constructor(
         val iter=scan?:entries(++generation).iterator().also{scan=it}
         try{
             val page=ArrayList<Asset>(limit)
-            while(page.size<limit&&iter.hasNext()){
-                val i=iter.next();check(issued.put(i.asset.ref,i)==null);page+=i.asset
+            var steps=0
+            while(page.size<limit&&steps<limit*4&&iter.hasNext()){
+                steps++
+                val i=iter.next()?:continue;check(issued.put(i.asset.ref,i)==null);page+=i.asset
             }
             val more=iter.hasNext();checkLive()
             if(!more){finished=true;scan=null}

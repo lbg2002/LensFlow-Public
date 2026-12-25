@@ -47,7 +47,7 @@ object CanonR50ReadProvider : WifiAlbumProvider {
         private val epoch=Epoch("r50-wifi",UUID.randomUUID().toString(),UUID.randomUUID().toString())
         @Volatile private var closed=false
         private val index=LinkedHashMap<Ref,Entry>()
-        private var scan:Iterator<Entry>?=null
+        private var scan:Iterator<Entry?>?=null
         private var incomplete=false
         private var finished=false
         private fun live(){if(closed || Thread.currentThread().isInterrupted)throw IOException("相机会话已中止")}
@@ -76,7 +76,7 @@ object CanonR50ReadProvider : WifiAlbumProvider {
                 weakIdentityHint=weakMediaHint("canon-ccapi",u.rawPath,size.toString(),stamp))
         }
         /** Existing documented one-based page endpoints. Lazy iterator pauses between UI requests. */
-        private fun entries():Sequence<Entry> = sequence {
+        private fun entries():Sequence<Entry?> = sequence {
             var directories=0;var pageReads=0;var accepted=0
             scan@ for(st in list(content,content,16))for(d in list(st,st,1024)){
                 live()
@@ -84,7 +84,7 @@ object CanonR50ReadProvider : WifiAlbumProvider {
                 val total=json(withQuery(d,"kind=number"))
                 val n=total.nonnegative("contentsnumber");val pages=total.nonnegative("pagenumber")
                 if(n>1_000_000 || pages>10_000 || (n>0 && pages!=(n+99)/100) || (n==0L && pages !in 0..1))bad()
-                if(n==0L)continue
+                if(n==0L){yield(null);continue}
                 val seen=HashSet<URI>();var count=0L
                 for(i in 1..pages.toInt()){
                     if(++pageReads>128){incomplete=true;break@scan}
@@ -94,7 +94,7 @@ object CanonR50ReadProvider : WifiAlbumProvider {
                         live()
                         if(!seen.add(u))bad();count++
                         val ext=u.rawPath.substringAfterLast('.', "").lowercase(Locale.ROOT)
-                        val kind=when(ext){"jpg","jpeg"->Kind.JPEG;"cr3"->Kind.RAW;else->continue}
+                        val kind=when(ext){"jpg","jpeg"->Kind.JPEG;"cr3"->Kind.RAW;else->{yield(null);continue}}
                         if(accepted>=CameraLimits.MAX_ASSETS){incomplete=true;break@scan}
                         val ref=Ref(epoch,st.rawPath,d.rawPath,UUID.randomUUID().toString())
                         val asset=meta(u,ref,kind);accepted++
@@ -110,8 +110,10 @@ object CanonR50ReadProvider : WifiAlbumProvider {
             val iter=scan?:entries().iterator().also{scan=it}
             try{
                 val result=ArrayList<Asset>(limit)
-                while(result.size<limit && iter.hasNext()){
-                    val e=iter.next()
+                var steps=0
+                while(result.size<limit && steps<limit*4 && iter.hasNext()){
+                    steps++
+                    val e=iter.next()?:continue
                     check(index.put(e.a.ref,e)==null)
                     result+=e.a
                 }
