@@ -15,6 +15,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - uses: android-actions/setup-android@v3
       - name: Verify installed Android platform
         run: |
           test -n "$ANDROID_HOME"
