@@ -18,10 +18,11 @@ class AndroidShare(context:Context) {
     /** Only call in response to a real user selection. Source bytes must have been obtained from
      * the selected source and representation; the returned FileProvider URI exposes just this file. */
     fun prepare(name:String,mime:String,expectedBytes:Long?,cancelled:()->Boolean={false},
-                open:()->InputStream):SharePhoto {
+                expectedSha256:String?=null,open:()->InputStream):SharePhoto {
         check(Looper.myLooper()!=Looper.getMainLooper())
         val n=CopyRules.name(name);val m=shareMime(n,mime)
         require(expectedBytes==null||expectedBytes in 1..CopyRules.MAX_BYTES)
+        require(expectedSha256==null||expectedSha256.matches(Regex("[0-9a-fA-F]{64}")))
         synchronized(leaseLock){
             if(!leases.isDirectory && !leases.mkdirs())throw IOException("无法创建分享缓存")
             cleanExpired(false)
@@ -33,6 +34,7 @@ class AndroidShare(context:Context) {
             try{
                 val d=open().use{input->FileOutputStream(out).use{dest->CopyRules.copy(input,dest,limit,cancelled).also{dest.fd.sync()}}}
                 require(d.size>0&&(expectedBytes==null||d.size==expectedBytes)){"分享副本不完整"}
+                require(expectedSha256==null||d.sha.equals(expectedSha256,true)){"所选原件内容已变化，未分享"}
                 dir.setLastModified(System.currentTimeMillis())
                 return SharePhoto(FileProvider.getUriForFile(app,auth,out),m,out)
             }catch(t:Throwable){out.delete();dir.delete();throw t}
@@ -51,10 +53,17 @@ class AndroidShare(context:Context) {
             app.contentResolver.openFileDescriptor(u,"r")?.use { fd->
                 if(fd.statSize>=0&&fd.statSize!=photo.bytes)throw IOException("本地文件大小已改变，请刷新")
             }?:throw IOException("原件已失效，请重新导入")
+            // Verify the recorded bytes, without another full-file copy. Length alone does
+            // not detect a same-size replacement. This is the pre-handoff observation;
+            // Android controls the subsequent URI lease and cannot freeze a public item.
+            require(photo.bytes in 1..dev.lensflow.core.CameraCopyBudget.MAX_LARGE_BYTES)
+            val observed=app.contentResolver.openInputStream(u)?.use{CopyRules.copy(it,null,photo.bytes,cancelled)}
+                ?:throw IOException("原件已失效，请重新导入")
+            require(observed.size==photo.bytes&&observed.sha.equals(photo.sha256,true)){"本地文件内容已变化，请重新选择"}
             return SharePhoto(u,mime)
         }
         require(photo.bytes<=CopyRules.MAX_BYTES){"此大文件位于外部目录。请先保存到默认本地相册再分享，避免重复复制。"}
-        return prepare(photo.name,mime,photo.bytes,cancelled){
+        return prepare(photo.name,mime,photo.bytes,cancelled,photo.sha256){
             app.contentResolver.openInputStream(u)?:throw IOException("外部原件已失效，请重新授权目录")
         }
     }
@@ -134,5 +143,5 @@ class AndroidShare(context:Context) {
             return if(lower in setOf("dng","mp4","mov"))DirectCameraStage.checkedMime(name,raw)
                 else CopyRules.mime(name,raw)
         }
-        internal val ALLOWED=setOf("image/jpeg","image/png","image/webp","image/x-canon-cr3","image/x-adobe-dng","video/mp4","video/quicktime")}
+        internal val ALLOWED=ShareSelectionShape.ALLOWED}
 }
