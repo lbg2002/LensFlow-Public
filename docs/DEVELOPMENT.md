@@ -4,7 +4,7 @@ The repository contains the single Compose UI, media gallery, sharing, update va
 
 Public build (the default, no vendor Maven repository, no vendor binaries):
 
-    ./gradlew --no-daemon --max-workers=2 :core:coreChecks :camera-android:testDebugUnitTest :ace-camera:testDebugUnitTest :app:testDebugUnitTest :app:assembleCompact
+    ./gradlew --no-daemon --max-workers=2 :core:coreChecks :core:test :camera-android:testDebugUnitTest :ace-camera:testDebugUnitTest :app:testDebugUnitTest :app:lintCompact :app:assembleCompact
 
 Compact is deliberately unsigned for both editions; only debug builds contain the synthetic demo. Public distribution uses its established project-owned key. The full distribution must retain its own original signing identity for installed-version compatibility; no new debug signing configuration is used by the distribution build. Developer debug builds use the separate .dev application ID and never overwrite either signed distribution. The community package is dev.lensflow.app.community.preview; its update endpoint uses LensFlow-Public. It cannot overwrite the private camera edition.
 
@@ -12,7 +12,7 @@ Full build (dual-camera edition, from the same public source; official authorize
 
     ./gradlew --no-daemon --max-workers=2 \
       -PlensflowFullEdition=true -PlensflowAceLocalHttp=true \
-      :core:coreChecks :camera-android:testDebugUnitTest :ace-camera:testDebugUnitTest :app:testDebugUnitTest :app:assembleCompact
+      :core:coreChecks :core:test :camera-android:testDebugUnitTest :ace-camera:testDebugUnitTest :app:testDebugUnitTest :app:lintCompact :app:assembleCompact
 
 This direct command is for developer checks; for an installable update, use the private repository's verified local build wrapper with the original key. It checks the existing package, complete signer and version before delivering an APK. The source now includes the independently authored calls in adapters/canon, adapters/ace-vendor-local, and adapters/ace-secure; no manufacturer SDK archives, original source/examples/reference documents, API credentials or signing keys are included. The default public build does not resolve or link any manufacturer SDK.
 
