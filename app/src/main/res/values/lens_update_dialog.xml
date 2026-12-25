@@ -3,11 +3,11 @@
     <style name="LensUpdateDialogLight" parent="android:style/Theme.Material.Light.Dialog.Alert">
         <item name="android:colorAccent">#5845AC</item>
         <item name="android:windowBackground">@drawable/lens_update_dialog_light</item>
-        <item name="android:windowDimAmount">0.48</item>
+        <item name="android:backgroundDimAmount">0.48</item>
     </style>
     <style name="LensUpdateDialogDark" parent="android:style/Theme.Material.Dialog.Alert">
         <item name="android:colorAccent">#C4B8FF</item>
         <item name="android:windowBackground">@drawable/lens_update_dialog_dark</item>
-        <item name="android:windowDimAmount">0.62</item>
+        <item name="android:backgroundDimAmount">0.62</item>
     </style>
 </resources>
