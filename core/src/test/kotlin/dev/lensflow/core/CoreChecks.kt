@@ -266,5 +266,6 @@ fun main(){
             check(book.enqueue(jpg,"new").state==JobState.QUEUED)
         }finally{dir.deleteRecursively()}
     }
+    checks+=protocolChecks()
     println("PASS: $checks synthetic JVM checks; no camera, Android, or third-party apps used.")
 }
