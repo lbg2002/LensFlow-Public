@@ -85,8 +85,10 @@ class AceUiContractTest {
         assertEquals(listOf(mp4),originalsToSave(listOf(jpeg.copy(saved=true),mp4)))
         assertTrue(originalsToSave(listOf(jpeg.copy(saved=true))).isEmpty())
         assertTrue(originalsToSave(emptyList()).isEmpty())
-        assertEquals(Filter.values().toSet()-setOf(Filter.SAVED,Filter.UNSAVED),availableFilters(Source.LOCAL,CameraFamily.INSTA_ACE_PRO).toSet())
-        assertTrue(availableFilters(Source.CAMERA,CameraFamily.INSTA_ACE_PRO).contains(Filter.VIDEOS))
+        assertEquals(listOf(Filter.ALL,Filter.PHOTOS,Filter.VIDEOS,Filter.RAW,Filter.JPEG,Filter.STARS,Filter.PICKS,Filter.DOWNLOADS,Filter.IMPORTS,Filter.RESULTS),availableFilters(Source.LOCAL,CameraFamily.INSTA_ACE_PRO))
+        assertEquals(listOf(Filter.ALL,Filter.PHOTOS,Filter.VIDEOS,Filter.RAW,Filter.JPEG,Filter.STARS,Filter.SAVED,Filter.UNSAVED),availableFilters(Source.CAMERA,CameraFamily.INSTA_ACE_PRO))
+        assertFalse(Filter.BURST in availableFilters(Source.LOCAL,CameraFamily.INSTA_ACE_PRO))
+        assertFalse(Filter.BURST in availableFilters(Source.CAMERA,CameraFamily.INSTA_ACE_PRO))
     }
     @Test fun filterRetainsOnlyExplicitPhysicalMembers(){
         val visible=listOf(frame,clip).filterPhotos(Filter.RAW,"",false)
