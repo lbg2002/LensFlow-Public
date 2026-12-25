@@ -357,8 +357,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
                 if(!seen.add(row.id))continue
                 val otherId=prefs.getString("pairedReceipt:"+row.id,null)
                 val other=otherId?.let(byId::get)
-                if(other!=null&&other.id !in seen&&prefs.getString("pairedReceipt:"+other.id,null)==row.id&&
-                    setOf(row.members.single().format,other.members.single().format)==setOf(Format.JPEG,Format.RAW)){
+                if(other!=null&&other.id !in seen&&ReceiptPairPolicy.valid(row.id,other.id,row.members.single().format,other.members.single().format){prefs.getString("pairedReceipt:"+it,null)}){
                     seen.add(other.id)
                     val jpeg=if(row.members.single().format==Format.JPEG)row else other
                     val raw=if(jpeg===row)other else row
@@ -847,7 +846,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
                 update(if(uncertain)"结果需核对，禁止自动重试" else if(abort())"已中止；已保存 ${finished.size} 个" else "部分完成 ${finished.size}/${batch.size}："+(e.message?:"失败"),bytes,true,!uncertain&&valid(g)&&remaining.isNotEmpty())
             }finally{
                 // Preserve only groups whose two actual members were both selected and have receipts.
-                val pairs=prefs.edit();selectedPairs.forEach{pair->val x=receiptByMember[pair[0]];val y=receiptByMember[pair[1]];if(x!=null&&y!=null&&x!=y){pairs.putString("pairedReceipt:$x",y);pairs.putString("pairedReceipt:$y",x)}};pairs.apply()
+                val pairs=prefs.edit();ReceiptPairPolicy.savedPairs(selectedPairs,ids.toSet(),receiptByMember).forEach{(x,y)->pairs.putString("pairedReceipt:$x",y);pairs.putString("pairedReceipt:$y",x)};pairs.apply()
                 members.forEach{sandbox?.setBusy(it,false)};cancellation.remove(uuid,cancel);ownedTransfers.remove(uuid);visibleOnly.remove(uuid);ui{if(publishedIds.isNotEmpty())state=state.copy(lastSavedBatch=LensSavedBatch(uuid,publishedIds.toSet(),publishedIds.size));reloadLocal();if(valid(g))refreshSavedLabels()}}
         }
         fun foreground(){visibleOnly.add(uuid);work{execute(null)}}
