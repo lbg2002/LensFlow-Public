@@ -472,7 +472,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         return groups.sortedByDescending{it.members.first().capturedAtMs?:0}.map { shot->
             val mm=shot.members.map { a->val id=assetId(a);val prior=saved[id]?.let{copies[it]};val cp=prior?.takeIf{dev.lensflow.core.canReuseOriginalDigest(a,it.sha256)}; LensMember(id,a.name,when(a.kind){Kind.JPEG->Format.JPEG;Kind.RAW->Format.RAW;else->if((ace!=null||wirelessAce)&&a.name.substringAfterLast('.').lowercase() in setOf("mp4","mov"))Format.VIDEO else Format.OTHER},a.bytes,cp!=null,cp?.sourceVerified==true,when(a.protection){Protection.YES->true;Protection.NO->false;else->null},true,isDemo && a.protection==Protection.NO,possibleSaved=cp==null && (prior!=null||a.weakIdentityHint?.let{prefs.getString("saveHint:$it",null)}!=null)) }
             val id=mm.first().id;val a=shot.members.first();val jr=mm.firstOrNull{it.format==Format.JPEG&&it.saved}?.id?.let{saved[it]}?.let{copies[it]}
-            LensPhoto(id,a.name,mm,day(a.capturedAtMs),cached[id]?:jr?.uri?.toString(),jr?.uri?.toString(),if(isDemo)"合成样片" else if(jr!=null)"本地原件" else if(wirelessAce)"无线相册 · 只读" else if(ace!=null)"目录缩略图" else "相机缩略图",favoriteKey(a) in marks || id in marks,
+            LensPhoto(id,a.name,mm,day(a.capturedAtMs),jr?.uri?.toString(),jr?.uri?.toString(),if(isDemo)"合成样片" else if(jr!=null)"本地原件" else if(wirelessAce)"无线相册 · 只读" else if(ace!=null)"目录缩略图" else "相机缩略图",favoriteKey(a) in marks || id in marks,
                 pairCandidateId=if(mm.size==1)candidateIds[id] else null,proxyAvailable=ace?.hasProxy(a.ref)==true,info=listOf("来源" to if(isDemo)"模拟设备" else if(wirelessAce)"影石 Ace Pro · 无线" else if(ace!=null)"已授权素材目录" else if(wifi)"Wi-Fi 相机" else "USB 相机","成员" to mm.joinToString(" + "){it.format.name}),demoArt=if(isDemo)a.ref.locator.toIntOrNull() else null)
         }
     }
@@ -596,7 +596,9 @@ internal class LensController(private val act:MainActivity,private val pick:()->
                             else if(valid(g)&&cg==cacheEpoch.get()&&previewSchedule.isCurrent(request)){
                                 val dir=thumbnailDir().apply{mkdirs()};val target=File(dir,"$id.thumb")
                                 val tmp=File.createTempFile("thumb-",".part",dir)
-                                try{tmp.writeBytes(data);if(tmp.renameTo(target)){evicted=previewFiles.record(target,pinned);f=target.takeUnless{id in evicted}}}finally{tmp.delete()}
+                                try{tmp.writeBytes(data);if(valid(g)&&cg==cacheEpoch.get()&&previewSchedule.isCurrent(request)&&tmp.renameTo(target)){
+                                    if(valid(g)&&cg==cacheEpoch.get()){evicted=previewFiles.record(target,pinned);f=target.takeUnless{id in evicted}} else target.delete()
+                                }}finally{tmp.delete()}
                             }
                         }
                     }
@@ -664,21 +666,22 @@ internal class LensController(private val act:MainActivity,private val pick:()->
             ui{if(ticket==shareTargetEpoch.get())state=state.copy(shareApps=targets.map{ShareApp(it.packageName,it.label)},shareTargetKey=key,shareTargetLoading=false)}
         }
     }
-    private fun sameTree(a:Uri?,b:Uri?):Boolean=a!=null&&b!=null&&a.authority==b.authority&&runCatching{
-        android.provider.DocumentsContract.getTreeDocumentId(a)==android.provider.DocumentsContract.getTreeDocumentId(b)
-    }.getOrDefault(false)
+    private fun treeIdentity(uri:Uri?):TreeIdentity?=uri?.let{runCatching{TreeIdentity(it.authority?:return@runCatching null,android.provider.DocumentsContract.getTreeDocumentId(it))}.getOrNull()}
+    private fun sameTree(a:Uri?,b:Uri?):Boolean=treeIdentity(a)?.let{it==treeIdentity(b)}==true
     private fun knownHistory():Set<Uri> {
         val recorded=prefs.getStringSet("historySaveTrees",emptySet()).orEmpty().map(Uri::parse).toSet()
         return recorded+libraryReceipts.values.mapNotNull{p->p.uri.takeIf{it.authority=="com.android.externalstorage.documents"}?.let{u->runCatching{
             android.provider.DocumentsContract.buildTreeDocumentUri(u.authority!!,android.provider.DocumentsContract.getTreeDocumentId(u))
         }.getOrNull()}}
     }
+    private fun historicalReleaseAllowed(uri:Uri):Boolean=treeIdentity(uri)?.let{DirectoryGrantPolicy.canRelease(it,knownHistory().mapNotNull(::treeIdentity).toSet(),treeIdentity(tree()),treeIdentity(aceTree),cancellation.isNotEmpty()||detailPending.isNotEmpty()||state.playback!=null||shareBusy.get()||importBusy.get())}==true
+    private val importBusy=AtomicBoolean()
+    private val shareBusy=AtomicBoolean()
     private var repairOnly=false
     private fun manageHistoricalDirectories(){
         if(cancellation.isNotEmpty())return say("请先完成当前传输")
-        val current=tree();val history=knownHistory()
         val old=runCatching{app.contentResolver.persistedUriPermissions.filter{perm->
-            perm.uri.authority=="com.android.externalstorage.documents"&&perm.isReadPermission&&history.any{sameTree(perm.uri,it)}&&!sameTree(perm.uri,current)&&!sameTree(perm.uri,aceTree)
+            perm.uri.authority=="com.android.externalstorage.documents"&&perm.isReadPermission&&historicalReleaseAllowed(perm.uri)
         }}.getOrDefault(emptyList())
         if(old.isEmpty())return say("没有需要管理的历史保存目录授权")
         val labels=old.map{perm->runCatching{android.provider.DocumentsContract.getTreeDocumentId(perm.uri).substringAfterLast('/')}.getOrDefault("历史目录")}
@@ -686,7 +689,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
             val entry=old[n]
             AlertDialog.Builder(act).setTitle("解除旧目录访问？").setMessage("文件不会移动或删除；已保存的记录仍可见，但可能需要重新授予读取权限。当前新文件保存位置不变。")
                 .setNegativeButton("保留",null).setPositiveButton("解除授权"){_,_->
-                    if(cancellation.isNotEmpty()||sameTree(tree(),entry.uri)||sameTree(aceTree,entry.uri)||knownHistory().none{sameTree(it,entry.uri)})return@setPositiveButton say("当前目录或任务已变化，未解除权限")
+                    if(!historicalReleaseAllowed(entry.uri))return@setPositiveButton say("当前目录或任务已变化，未解除权限")
                     runCatching{val flags=(if(entry.isReadPermission)Intent.FLAG_GRANT_READ_URI_PERMISSION else 0) or (if(entry.isWritePermission)Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0);app.contentResolver.releasePersistableUriPermission(entry.uri,flags)}
                         .onSuccess{reloadLocal();say("已解除旧目录授权，未删除文件")}
                         .onFailure{say("无法解除授权，文件未修改")}
@@ -707,7 +710,8 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     }
     fun importUris(uris:List<Uri>){if(uris.isEmpty())return;if(uris.size>32){say("单批最多导入 32 张");return}
         val destination=tree()
-        work{var done=0;val publisher=pub();val failures=mutableListOf<String>()
+        if(!importBusy.compareAndSet(false,true))return say("已有导入任务")
+        work{try{var done=0;val publisher=pub();val failures=mutableListOf<String>()
             for(uri in uris.distinct()){ if(stop.get())break
                 try{require(uri.scheme=="content" && uri.authority!=app.packageName+".files")
                     val display=app.contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE),null,null,null)?.use{c->
@@ -717,7 +721,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
                     publisher.publish(display.first,mime,"undated",display.second,tree=destination,origin="import",cancelled={stop.get()},validatePrivateStage={file->validateImport(file,mime,display.first)}){app.contentResolver.openInputStream(uri)?:error("无法读取所选文件")};done++
                 }catch(e:Exception){failures.add(e.message?:"导入失败")}}
             ui{reloadLocal();say("已导入 $done / ${uris.distinct().size} 个文件"+(failures.firstOrNull()?.let{"；$it"}?:""))}
-        }
+        }finally{importBusy.set(false)}}
     }
     private fun validateImport(file:File, mime:String, name:String){
         ImportContentValidator.validate(file,if(name.endsWith(".cr3",true))"image/x-canon-cr3" else mime)
@@ -839,9 +843,18 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         if(a.memberIds.distinct().size !in 1..32)return say("请在一次分享中选择 1 至 32 个文件")
         val src=reader;val g=sessionGeneration.get();val cc=camera;val local=copies
         val onCamera=a.source==Source.CAMERA
+        if(a.stripExifGps){
+            val selected=a.memberIds.distinct()
+            val permitted=selected.all{id->
+                if(onCamera)cc[id]?.let{it.kind==Kind.JPEG&&it.bytes?.let{n->n in 1..JpegPrivacyCopy.MAX_BYTES}==true}==true
+                else local[id]?.let{it.mime=="image/jpeg"&&it.bytes in 1..JpegPrivacyCopy.MAX_BYTES}==true
+            }
+            if(!permitted)return say("照片已变化或不支持清理元数据；请重新选择 JPEG，或明确取消清理")
+        }
         if(onCamera && src is AceWirelessReadPort)return say("无线原件请先保存，再到本地相册分享；不会将相机无线地址交给第三方")
         if(onCamera && (src==null || a.memberIds.any{it !in cc}))return say("相机或照片已变化，请重新选择")
         if(!onCamera && a.memberIds.any{it !in local})return say("本地照片已变化，请刷新")
+        if(!shareBusy.compareAndSet(false,true))return say("已有分享准备任务，请稍候")
         val ticket=shareEpoch.incrementAndGet()
         fun abandoned()=stop.get() || shareEpoch.get()!=ticket || onCamera&&!valid(g)
         say("正在准备选中的文件")
@@ -877,14 +890,14 @@ internal class LensController(private val act:MainActivity,private val pick:()->
                 }
                 if(abandoned())throw CancellationException()
             }catch(e:Exception){
-                sh.discard(photos)
+                sh.discard(photos);shareBusy.set(false)
                 if(!abandoned())ui{if(!abandoned())say("无法分享："+(e.message?.take(150)?:"所选文件不可读取"))}
                 return@work
             }
             // The Compose modal owns window focus until dismissal. Give it time to release, but
             // only for the same foreground user action. Activity.onPause invalidates the ticket.
             val deadline=SystemClock.elapsedRealtime()+2000
-            fun cleanup(){runCatching{io.execute{sh.discard(photos)}}}
+            fun cleanup(){shareBusy.set(false);runCatching{io.execute{sh.discard(photos)}}}
             val launch=object:Runnable{
                 override fun run(){
                     if(abandoned()||act.isFinishing||act.isDestroyed||
@@ -898,7 +911,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
                     if(!onCamera && a.memberIds.any{copies[it]!=local[it]}){
                         cleanup();say("本地文件列表已变化，请重新选择");return
                     }
-                    val result=sh.launch(act,photos,a.prompt,a.appId)
+                    val result=sh.launch(act,photos,a.prompt,a.appId);shareBusy.set(false)
                     if(result==ShareLaunch.NO_HANDLER||result==ShareLaunch.INVALID_SELECTION||result==ShareLaunch.TARGET_UNAVAILABLE)cleanup()
                     say(when(result){ShareLaunch.OPENED_TARGET->"已交给目标应用，请在目标应用中确认";ShareLaunch.OPENED_CHOOSER->"已交给系统分享，请自行选择接收应用";ShareLaunch.NO_HANDLER->"未找到可接收所选格式的应用";ShareLaunch.TARGET_UNAVAILABLE->"目标应用无法接收本次文件；请重新选择系统分享（不会转交该应用专用文字）";else->"所选文件不可分享"})
                 }
