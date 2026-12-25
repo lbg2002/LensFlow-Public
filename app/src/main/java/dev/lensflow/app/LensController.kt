@@ -666,6 +666,23 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     }
     private val shareEpoch=AtomicLong()
     fun cancelPendingShare(){shareEpoch.incrementAndGet()}
+    private fun privateJpegCopy(sh:AndroidShare,photo:SharePhoto,cancelled:()->Boolean):SharePhoto{
+        require(photo.mime=="image/jpeg"){"只支持JPEG元数据副本"}
+        val dir=File(app.cacheDir,"privacy-copy").apply{check(isDirectory||mkdirs())}
+        val out=File.createTempFile("privacy-",".jpg",dir)
+        try{
+            val stats=app.contentResolver.openInputStream(photo.uri)?.use{source->
+                FileOutputStream(out).use{sink->JpegPrivacyCopy.process(source,sink,cancelled=cancelled).also{sink.fd.sync()}}
+            }?:error("无法读取所选 JPEG")
+            val verified=out.inputStream().use{JpegPrivacyCopy.process(it,null,verify=true,cancelled=cancelled)}
+            check(stats.orientation==verified.orientation&&stats.scans==verified.scans){"元数据副本验证不一致"}
+            val bounds=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true}
+            android.graphics.BitmapFactory.decodeFile(out.path,bounds)
+            require(bounds.outWidth>0&&bounds.outHeight>0&&bounds.outMimeType=="image/jpeg"){"JPEG副本无法识别"}
+            if(cancelled())throw CancellationException()
+            return sh.prepare("LensFlow_privacy_"+UUID.randomUUID()+".jpg","image/jpeg",out.length(),cancelled){out.inputStream()}
+        }finally{out.delete()}
+    }
     private fun share(a:LensAction.Share){
         if(a.memberIds.distinct().size !in 1..32)return say("请在一次分享中选择 1 至 32 个文件")
         val src=reader;val g=sessionGeneration.get();val cc=camera;val local=copies
@@ -701,6 +718,10 @@ internal class LensController(private val act:MainActivity,private val pick:()->
                         }else withVerifiedStage(asst,requireNotNull(src),::abandoned,{}){f,_->sh.prepare(asst.name,mime(asst),f.length(),::abandoned){f.inputStream()}}
                     }
                     photos.add(photo)
+                    if(a.stripExifGps){
+                        val clean=privateJpegCopy(sh,photo,::abandoned)
+                        sh.discard(listOf(photo));photos[photos.lastIndex]=clean
+                    }
                 }
                 if(abandoned())throw CancellationException()
             }catch(e:Exception){
