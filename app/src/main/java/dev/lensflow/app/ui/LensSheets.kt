@@ -131,14 +131,14 @@ private fun glassLabel(t:GlassChoice)=if(t==GlassChoice.SAVER)"降低透明度" 
                             var help by remember{mutableStateOf(false)}
                             OutlinedTextField(address,{address=it},label={Text("相机屏幕显示的地址")},singleLine=true,modifier=Modifier.fillMaxWidth())
                             m.settings.lastCameraAddress?.takeIf{it.isNotBlank()}?.let{last->TextButton(onClick={address=last}){Text("使用最近地址 · "+last)}}
-                            if(m.connection.wifiAlbumEnabled)Act("打开无线只读相册",{send(LensAction.Connect("WIFI_RO",address.trim()));dismiss()},address.isNotBlank(),primary=true,modifier=Modifier.fillMaxWidth())
+                            if(m.connection.wifiAlbumEnabled)Act("打开无线只读相册",{send(LensAction.Connect(ConnectMethod.WIFI_READ_ONLY,address.trim()));dismiss()},address.isNotBlank(),primary=true,modifier=Modifier.fillMaxWidth())
                             TextButton(onClick={help=!help}){Text(if(help)"收起连接帮助" else "连接帮助")}
-                            if(help){Body("诊断只读取机身提供的信息，不会自动配对或下载照片。");Act("诊断机身地址",{send(LensAction.Connect("WIFI",address.trim()));dismiss()},m.connection.wifiEnabled&&address.isNotBlank())}
+                            if(help){Body("诊断只读取机身提供的信息，不会自动配对或下载照片。");Act("诊断机身地址",{send(LensAction.Connect(ConnectMethod.WIFI_DIAGNOSTIC,address.trim()));dismiss()},m.connection.wifiEnabled&&address.isNotBlank())}
                         }
                         Act("选择素材文件夹",{send(LensAction.OpenDirectorySource);dismiss()},primary=!m.connection.wifiAlbumEnabled,modifier=Modifier.fillMaxWidth())
                         Act("连接 USB 相机",{send(LensAction.ConnectUsbSource);dismiss()},m.connection.usbEnabled)
                         if(!m.connection.usbEnabled)Body("USB 连接当前不可用。")
-                        if(m.demoAvailable){Act("打开演示图库",{send(LensAction.Connect("DEMO"));dismiss()});Body("演示数据不会访问相机或 SD 卡。")}
+                        if(m.demoAvailable){Act("打开演示图库",{send(LensAction.Connect(ConnectMethod.DEMO));dismiss()});Body("演示数据不会访问相机或 SD 卡。")}
                     }
                     if(m.connection.online)Act("刷新相机目录",{send(LensAction.Refresh);dismiss()})
                     }

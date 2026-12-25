@@ -52,7 +52,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     private var usbKey:String?=null
     private val visibleOnly=ConcurrentHashMap.newKeySet<String>()
     fun resumeForeground(){foreground=true;if(!stop.get()){if(reader!=null)visiblePreviews(visiblePreviewIds);pumpLocalChecks()}}
-    fun pauseForeground(){foreground=false;burstEpoch.incrementAndGet();if(state.burstLoading)state=state.copy(burstLoading=false,burstMessage="已停止候选读取，请重新请求");stopPreviewRequests(true);localTrashFence.invalidate();downloadCancel?.set(true);if(visibleOnly.isNotEmpty()){val a=aceSession;if(a!=null)Thread({a.cancelRead()},"LensFlow-pause-copy").start()};if(state.playback!=null)state=state.copy(playback=null);if(wifiResource.get()!=null||wifiForegroundAttempt||aceRadio!=null||aceLinking)reset();visibleOnly.forEach{cancellation[it]?.set(true)}}
+    fun pauseForeground(){foreground=false;burstEpoch.incrementAndGet();if(state.burstLoading)state=state.copy(burstLoading=false,burstMessage="已停止候选读取，请重新请求");stopPreviewRequests(true);localTrashFence.invalidate();downloadCancel?.set(true);if(visibleOnly.isNotEmpty()){val a=aceSession;if(a!=null)Thread({a.cancelRead()},"LensFlow-pause-copy").start()};if(state.playback!=null)state=state.copy(playback=null);if(wifiResource.get()!=null||wifiForegroundAttempt||aceRadio!=null||aceLinking)reset();visibleOnly.forEach{id->cancellation[id]?.let{token->if(transferOwner.cancel(id,token)){ownedTransfers.remove(id);visibleOnly.remove(id)}}}}
     private var wifiForegroundAttempt=false
     private val wifiResource=java.util.concurrent.atomic.AtomicReference<Closeable?>(null)
     private var wifiSession:WifiAlbum?=null
@@ -488,7 +488,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
                 if(runCatching{publisher.reconcileMedia(notice.id)}.getOrNull()!=null)settled++
             }
             val remaining=book.all().count{it.state==dev.lensflow.core.JobState.NEEDS_RECONCILE}+publisher.recover().count{it.id !in known}
-            ui{reloadLocal();say("已核对 $settled 项；仍有 $remaining 项需核对。未自动重发或删除文件");if(remaining==0)state=state.copy(transfers=state.transfers.map{if(it.canReconcile)it.copy(canReconcile=false,status="已完成核对")else it})}
+            ui{reloadLocal();say("已核对 $settled 项；仍有 $remaining 项需核对。未自动重发或删除文件");if(remaining==0)state=state.copy(transfers=state.transfers.map{if(it.canReconcile)it.copy(canReconcile=false,status="已完成核对",phase=TransferPhase.DONE)else it})}
         }
     }
     private fun discardPrivateStages(){
@@ -585,12 +585,12 @@ internal class LensController(private val act:MainActivity,private val pick:()->
             state=state.copy(camera=photos,cameraRevision=state.cameraRevision+1,connection=LensConnection(if(isDemo)"合成样机" else if(isWifi)"Wi-Fi 相机" else "USB 相机","已连接",true,false,isDemo,if(isDemo)"仅模拟数据" else if(isWifi)if(complete)"只读 Wi-Fi 会话 · 不支持写卡" else "只读 Wi-Fi · 仅显示本轮预算内已列出的文件" else if(complete)"只读 USB 会话 · 不支持写卡" else "只读 USB 会话 · 目录尚不完整",BuildConfig.PRIVATE_CAMERA_EDITION,true,ApprovedWifiProfiles.active!=null))
         }
     }
-    private fun connect(method:String,address:String?){
-        if(state.cameraFamily!=CameraFamily.CANON_R50)return
+    private fun connect(method:ConnectMethod,address:String?){
+        if(cancellation.isNotEmpty()||!state.canConnect(method))return say("当前来源或操作不可连接；请先完成现有任务")
         val g=reset();state=state.copy(connection=state.connection.copy(status="连接中",busy=true))
         when(method){
-            "DEMO"->if(DemoArchive.enabled) work {val (list,s)=DemoArchive.create();setCatalog(g,null,s,list,true,true)} else fail(g,"正式构建无模拟相机")
-            "USB"->work {val host=UsbCameraHost(app);val ds=host.devices();ui{
+            ConnectMethod.DEMO->if(DemoArchive.enabled) work {val (list,s)=DemoArchive.create();setCatalog(g,null,s,list,true,true)} else fail(g,"正式构建无模拟相机")
+            ConnectMethod.USB->work {val host=UsbCameraHost(app);val ds=host.devices();ui{
                 if(!valid(g))return@ui
                 fun select(key:String){try{usbKey=key;usbGrant=host.requestAccess(key){allowed->
                     if(valid(g))if(!allowed)ui{fail(g,"未获得 USB 授权")}else work{
@@ -602,9 +602,8 @@ internal class LensController(private val act:MainActivity,private val pick:()->
                 }}catch(e:Exception){fail(g,e.message?:"连接已失效")}}
                 when(ds.size){0->fail(g,"未发现 USB 相机，请检查数据线和相机导入模式");1->select(ds.first().key);else->AlertDialog.Builder(act).setTitle("选择 USB 相机").setItems(ds.map{it.label}.toTypedArray()){_,i->select(ds[i].key)}.setOnCancelListener{fail(g,"已取消")}.show()}
             }}
-            "WIFI"->if(BuildConfig.PRIVATE_CAMERA_EDITION)probeWifi(g,address) else fail(g,"公开版不包含厂商无线模块")
-            "WIFI_RO"->connectWifiAlbum(g,address)
-            else->fail(g,"未知连接方式")
+            ConnectMethod.WIFI_DIAGNOSTIC->if(BuildConfig.PRIVATE_CAMERA_EDITION)probeWifi(g,address) else fail(g,"公开版不包含厂商无线模块")
+            ConnectMethod.WIFI_READ_ONLY->connectWifiAlbum(g,address)
         }
     }
     private fun fail(g:Long,s:String){if(valid(g)){wifiForegroundAttempt=false;state=state.copy(connection=state.connection.copy(busy=false,online=false,status="未连接",detail=s),status=s)}}
@@ -846,10 +845,10 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         val selectedPairs=state.camera.mapNotNull{p->p.members.map{it.id}.takeIf{it.size==2&&it.all{member->member in ids}}}
         val execute:(TransferProgress?)->Unit={ fg ->
             val finished=mutableListOf<String>();val publishedIds=linkedSetOf<String>();val receiptByMember=HashMap<String,String>();var bytes=0L;var reportAt=0L;val startTime=SystemClock.elapsedRealtime()
-            fun update(status:String,n:Long,isEnd:Boolean=false,retry:Boolean=false){fg?.report(if(total==null)n else n.coerceAtMost(total),total);ui{
+            fun update(phase:TransferPhase,status:String,n:Long,retry:Boolean=false){fg?.report(if(total==null)n else n.coerceAtMost(total),total);ui{
                 val dt=(SystemClock.elapsedRealtime()-startTime).coerceAtLeast(1)
                 val speed=if(n>0)n*1000/dt else 0
-                state=state.copy(transfers=state.transfers.map{if(it.id==uuid)it.copy(bytes=n,status=status,rate=if(speed>0)"${speed/1024} KiB/s" else null,eta=if(speed>0&&total!=null&&total>n)"${(total-n)/speed}s" else null,canCancel=!isEnd,canRetry=retry,canReconcile=status.startsWith("结果需核对"))else it})
+                state=state.copy(transfers=state.transfers.map{if(it.id==uuid)it.copy(bytes=n,status=status,rate=if(speed>0)"${speed/1024} KiB/s" else null,eta=if(speed>0&&total!=null&&total>n)"${(total-n)/speed}s" else null,canCancel=phase.active,canRetry=retry,canReconcile=phase==TransferPhase.NEEDS_RECONCILE,phase=phase)else it})
             }}
             fun abort()=cancel.get()||!valid(g)||fg?.cancelled()==true||Thread.currentThread().isInterrupted
             var uncertain=false;var publishedBeforeLedger=false;var running:dev.lensflow.core.JobRecord?=null
@@ -866,9 +865,9 @@ internal class LensController(private val act:MainActivity,private val pick:()->
                     if(matches){val p=requireNotNull(previous);book.record(rec.id,dev.lensflow.core.TransferResult.Saved(p.uri.toString(),p.bytes,p.sha256,dev.lensflow.core.Proof.LENGTH_AND_LOCAL_READBACK),UUID.fromString(p.id));running=null;finished.add(id);publishedIds.add(p.id);receiptByMember[id]=p.id;bytes+=p.bytes;continue}
                     var lastFileBytes=0L
                     val p=if(src is AceDirectorySession || src is AceWirelessReadPort)publisher.publishCameraOriginal(a,src,mime(a),day(a.capturedAtMs),target,rec.id,::abort,{n->
-                        lastFileBytes=maxOf(lastFileBytes,n);val now=SystemClock.elapsedRealtime();if(now-reportAt>=180){reportAt=now;update("正在保存 "+a.name,bytes+n)}
-                    },{update("本地回读校验 "+a.name,bytes+lastFileBytes)},wireless=src is AceWirelessReadPort)
-                    else withVerifiedStage(a,src,::abort,{n->val now=SystemClock.elapsedRealtime();if(now-reportAt>=180){reportAt=now;update("正在读取 "+a.name,bytes+n)}}){f,digest->
+                        lastFileBytes=maxOf(lastFileBytes,n);val now=SystemClock.elapsedRealtime();if(now-reportAt>=180){reportAt=now;update(TransferPhase.SAVING,"正在保存 "+a.name,bytes+n)}
+                    },{update(TransferPhase.VERIFYING,"本地回读校验 "+a.name,bytes+lastFileBytes)},wireless=src is AceWirelessReadPort)
+                    else withVerifiedStage(a,src,::abort,{n->val now=SystemClock.elapsedRealtime();if(now-reportAt>=180){reportAt=now;update(TransferPhase.READING,"正在读取 "+a.name,bytes+n)}}){f,digest->
                         val existing=known.values.firstOrNull{it.origin=="camera" && it.bytes==f.length() && it.sha256==digest && sameDestination(it,target,day(a.capturedAtMs)) && verifyLocal(it,::abort)}
                         existing?:publisher.publishVerifiedCameraStage(a.name,mime(a),day(a.capturedAtMs),f,digest,a.sourceSha256,target,rec.id,::abort)
                     }
@@ -876,16 +875,16 @@ internal class LensController(private val act:MainActivity,private val pick:()->
                     dev.lensflow.core.finishPublished { book.record(rec.id,dev.lensflow.core.TransferResult.Saved(p.uri.toString(),p.bytes,p.sha256,if(p.sourceVerified)dev.lensflow.core.Proof.SOURCE_MATCH else dev.lensflow.core.Proof.LENGTH_AND_LOCAL_READBACK),UUID.fromString(p.id)) };running=null;publishedBeforeLedger=false
                     if(valid(g))saved[id]=p.id
                     rememberSaved(a,p)
-                    finished.add(id);publishedIds.add(p.id);receiptByMember[id]=p.id;bytes+=p.bytes;update("已保存 ${finished.size}/${batch.size}",bytes)
+                    finished.add(id);publishedIds.add(p.id);receiptByMember[id]=p.id;bytes+=p.bytes;update(TransferPhase.SAVING,"已保存 ${finished.size}/${batch.size}",bytes)
                 }
-                update("已完成 ${finished.size} 个文件",bytes,true)
+                update(TransferPhase.DONE,"已完成 ${finished.size} 个文件",bytes)
             }catch(e:Exception){
                 uncertain=uncertain||publishedBeforeLedger||e is dev.lensflow.core.CommittedButUnrecorded||e is PublishUncertain||e is ExistingPublishOperation
                 running?.let {rec->runCatching{book.record(rec.id,if(uncertain)dev.lensflow.core.TransferResult.NeedsReconcile else dev.lensflow.core.TransferResult.Failed(if(abort())dev.lensflow.core.TransferFailure.CANCELLED else dev.lensflow.core.TransferFailure.IO))}}
                 queue.filter{it.state==dev.lensflow.core.JobState.QUEUED}.forEach{rec->runCatching{book.cancelQueued(rec.id)}}
                 val remaining=ids.distinct()-finished.toSet()
                 ui{if(valid(g)&&!uncertain)retryGroup[uuid]=remaining}
-                update(if(uncertain)"结果需核对，禁止自动重试" else if(abort())"已中止；已保存 ${finished.size} 个" else "部分完成 ${finished.size}/${batch.size}："+(e.message?:"失败"),bytes,true,!uncertain&&valid(g)&&remaining.isNotEmpty())
+                update(if(uncertain)TransferPhase.NEEDS_RECONCILE else if(abort())TransferPhase.CANCELLED else TransferPhase.FAILED,if(uncertain)"结果需核对，禁止自动重试" else if(abort())"已中止；已保存 ${finished.size} 个" else "部分完成 ${finished.size}/${batch.size}："+(e.message?:"失败"),bytes,!uncertain&&valid(g)&&remaining.isNotEmpty())
             }finally{
                 // Preserve only groups whose two actual members were both selected and have receipts.
                 val pairs=prefs.edit();ReceiptPairPolicy.savedPairs(selectedPairs,ids.toSet(),receiptByMember).forEach{(x,y)->pairs.putString("pairedReceipt:$x",y);pairs.putString("pairedReceipt:$y",x)};pairs.apply()
@@ -893,10 +892,12 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         }
         fun runClaimed(progress:TransferProgress?){
             if(!transferOwner.begin(uuid,cancel)){ownedTransfers.remove(uuid);visibleOnly.remove(uuid)
-                ui{state=state.copy(transfers=state.transfers.map{if(it.id==uuid)it.copy(status="未开始，已取消",canCancel=false)else it})};return}
+                ui{state=state.copy(transfers=state.transfers.map{if(it.id==uuid)it.copy(status="未开始，已取消",canCancel=false,phase=TransferPhase.CANCELLED)else it})};return}
             // Every successfully begun transfer goes through execute's unconditional finally.
-            members.forEach{sandbox?.setBusy(it,true)}
-            execute(progress)
+            try{members.forEach{sandbox?.setBusy(it,true)};execute(progress)}finally{
+                runCatching{members.forEach{sandbox?.setBusy(it,false)}}
+                transferOwner.finish(uuid,cancel);ownedTransfers.remove(uuid);visibleOnly.remove(uuid)
+            }
         }
         fun foreground(){visibleOnly.add(uuid);work{runClaimed(null)}}
         val device=usbKey?.let{runCatching{UsbCameraHost(app).authorizedDevice(it)}.getOrNull()}
@@ -904,7 +905,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         val start=ConnectedTransferService.runWhileVisible(act,"相机原图传输",ActiveCameraLink.Usb(device),work={runClaimed(it)},done={ok,why->
             if(!ok&&transferOwner.abandonUnstarted(uuid,cancel)){
                 ownedTransfers.remove(uuid);visibleOnly.remove(uuid)
-                ui{state=state.copy(transfers=state.transfers.map{if(it.id==uuid)it.copy(status=why,canCancel=false)else it});say(why)}
+                ui{state=state.copy(transfers=state.transfers.map{if(it.id==uuid)it.copy(status=why,canCancel=false,phase=TransferPhase.FAILED)else it});say(why)}
             }
         })
         if(start!=FgsStart.REQUESTED)foreground()
@@ -1110,7 +1111,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         is LensAction.ChooseCamera->chooseFamily(e.family)
         LensAction.ConnectAceWifi->connectAce()
         LensAction.OpenDirectorySource->{if(cancellation.isEmpty()&&!state.connection.busy){chooseFamily(CameraFamily.INSTA_ACE_PRO);pickAce()}else say("请先完成当前任务")}
-        LensAction.ConnectUsbSource->{if(cancellation.isEmpty()&&!state.connection.busy){chooseFamily(CameraFamily.CANON_R50);connect("USB",null)}else say("请先完成当前任务")}
+        LensAction.ConnectUsbSource->{if(cancellation.isEmpty()&&!state.connection.busy){chooseFamily(CameraFamily.CANON_R50);connect(ConnectMethod.USB,null)}else say("请先完成当前任务")}
         LensAction.ReconcileTransfers->reconcileTransfers()
         LensAction.DiscardInterruptedPrivateStages->discardPrivateStages()
         LensAction.RestoreDefaultDestination->{if(cancellation.isNotEmpty())say("请先完成当前传输")else{prefs.edit().remove("tree").apply();state=state.copy(settings=settings());say("新文件恢复保存至本地相册，旧目录和文件保留")}}
@@ -1130,7 +1131,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
             else{prefs.edit().putString("originOf:"+derivative.id,original.id).apply();reloadLocal();say("已关联，仅更新资料，未修改原图或结果文件")}}
         is LensAction.Connect->connect(e.method,e.address); LensAction.Disconnect->{reset();say("已断开")}
         LensAction.Refresh->{val current=usb;val w=wifiSession;val g=sessionGeneration.get()
-            if(state.cameraFamily==CameraFamily.INSTA_ACE_PRO){if(cancellation.isEmpty()&&!state.connection.busy)if(aceRadio!=null){reset();say("已结束上一次无线会话。请重新选择影石无线连接并确认本次授权")} else aceTree?.let{openAce(it)}?:pickAce()} else if(current!=null&&cancellation.isEmpty()){connect("USB",null)} else if(w!=null&&cancellation.isEmpty()){reset();say("已断开旧无线会话，请重新选择连接并确认")} else reloadLocal()}
+            if(state.cameraFamily==CameraFamily.INSTA_ACE_PRO){if(cancellation.isEmpty()&&!state.connection.busy)if(aceRadio!=null){reset();say("已结束上一次无线会话。请重新选择影石无线连接并确认本次授权")} else aceTree?.let{openAce(it)}?:pickAce()} else if(current!=null&&cancellation.isEmpty()){connect(ConnectMethod.USB,null)} else if(w!=null&&cancellation.isEmpty()){reset();say("已断开旧无线会话，请重新选择连接并确认")} else reloadLocal()}
         LensAction.ImportLocal->pick();is LensAction.Thumbnail->thumb(e.photoId);is LensAction.RequestDetail->detail(e.photoId);is LensAction.LoadInfo->loadInfo(e.source,e.photoId)
         is LensAction.Open->if(e.source==Source.CAMERA)thumb(e.photoId)else Unit
         is LensAction.Favorite->{
@@ -1144,7 +1145,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         }
         is LensAction.Download->dispatchDownload(e.memberIds);is LensAction.Share->share(e)
         is LensAction.ReviewDelete->review(e);is LensAction.ConfirmDelete->confirm(e.token);LensAction.DismissDelete->{localTrashFence.invalidate();reviewGeneration++;state=state.copy(deleteReview=null)}
-        is LensAction.TransferCommand->if(e.retry){retryGroup.remove(e.id)?.let(::dispatchDownload)}else{val active=cancellation[e.id];if(active!=null&&transferOwner.cancel(e.id,active)){ownedTransfers.remove(e.id);state=state.copy(transfers=state.transfers.map{if(it.id==e.id)it.copy(status="未开始，已取消",canCancel=false)else it})};if(active!=null){val radio=aceRadio;if(radio!=null)Thread({radio.cancelRead()},"LensFlow-radio-cancel").start();val source=aceSession;if(source!=null)Thread({source.cancelRead()},"LensFlow-cancel-copy").start()};if(active!=null && wifiSession!=null)reset();say("正在停止，已完成的文件保留")}
+        is LensAction.TransferCommand->if(e.retry){retryGroup.remove(e.id)?.let(::dispatchDownload)}else{val active=cancellation[e.id];if(active!=null&&transferOwner.cancel(e.id,active)){ownedTransfers.remove(e.id);state=state.copy(transfers=state.transfers.map{if(it.id==e.id)it.copy(status="未开始，已取消",canCancel=false,phase=TransferPhase.CANCELLED)else it})};if(active!=null){val radio=aceRadio;if(radio!=null)Thread({radio.cancelRead()},"LensFlow-radio-cancel").start();val source=aceSession;if(source!=null)Thread({source.cancelRead()},"LensFlow-cancel-copy").start()};if(active!=null && wifiSession!=null)reset();say("正在停止，已完成的文件保留")}
         is LensAction.Theme->prefs.edit().putString("theme",e.value.name).apply();is LensAction.Glass->prefs.edit().putString("glass",e.value.name).apply()
         is LensAction.Columns->prefs.edit().putInt("cols",e.value.coerceIn(2,6)).apply()
         is LensAction.PresetList->{val v=e.values.map{it.trim().take(2000)}.filter{it.isNotEmpty()}.distinct().take(50);prefs.edit().putString("presets",JSONArray(v).toString()).putString("preset",e.default.takeIf{it in v}?:"").apply()}

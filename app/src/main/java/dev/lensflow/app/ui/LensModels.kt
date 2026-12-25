@@ -1,6 +1,8 @@
 package dev.lensflow.app.ui
 
 /** Presentation contracts. IDs are opaque; display names are NEVER used to locate files. */
+enum class ConnectMethod { USB, WIFI_DIAGNOSTIC, WIFI_READ_ONLY, DEMO }
+enum class TransferPhase(val active:Boolean) { QUEUED(true), READING(true), SAVING(true), VERIFYING(true), DONE(false), CANCELLED(false), FAILED(false), NEEDS_RECONCILE(false) }
 enum class CameraFamily(val title:String) { CANON_R50("EOS R50"), INSTA_ACE_PRO("Insta360 Ace Pro") }
 enum class Source { CAMERA, LOCAL }
 enum class ThemeChoice { SYSTEM, LIGHT, DARK }
@@ -28,7 +30,8 @@ data class LensConnection(
 )
 data class LensTransfer(
     val id:String, val title:String, val status:String, val bytes:Long = 0, val total:Long? = null,
-    val rate:String? = null, val eta:String? = null, val canCancel:Boolean = false, val canRetry:Boolean = false, val canReconcile:Boolean=false
+    val rate:String? = null, val eta:String? = null, val canCancel:Boolean = false, val canRetry:Boolean = false, val canReconcile:Boolean=false,
+    val phase:TransferPhase=if(canReconcile)TransferPhase.NEEDS_RECONCILE else if(canCancel)TransferPhase.QUEUED else if(canRetry)TransferPhase.FAILED else TransferPhase.DONE
 )
 data class LensSettings(
     val theme:ThemeChoice = ThemeChoice.SYSTEM, val glass:GlassChoice = GlassChoice.AUTO,
@@ -61,7 +64,7 @@ sealed interface LensAction {
     object MoreAce:LensAction
     data class PlayLocalVideo(val source:Source,val photoId:String,val preferProxy:Boolean):LensAction
     object ClosePlayback:LensAction
-    data class Connect(val method:String,val address:String?=null):LensAction // WIFI / USB / DEMO
+    data class Connect(val method:ConnectMethod,val address:String?=null):LensAction
     object Disconnect:LensAction
     data class LoadInfo(val source:Source,val photoId:String):LensAction
     data class RequestDetail(val photoId:String):LensAction
@@ -293,3 +296,10 @@ internal class LongPressTapGuard {
 internal fun sharePrivacyCanSubmit(requested:Boolean,eligible:Boolean)=!requested||eligible
 internal fun destinationSummary(destination:String):String =
     if(destination.startsWith("本地相册"))"本地相册" else destination
+
+internal fun LensScreenState.canConnect(method:ConnectMethod):Boolean = cameraFamily==CameraFamily.CANON_R50 && !connection.busy && !transfers.any{it.canCancel} && when(method){
+    ConnectMethod.USB->connection.usbEnabled
+    ConnectMethod.WIFI_DIAGNOSTIC->connection.wifiEnabled
+    ConnectMethod.WIFI_READ_ONLY->connection.wifiAlbumEnabled
+    ConnectMethod.DEMO->demoAvailable
+}
