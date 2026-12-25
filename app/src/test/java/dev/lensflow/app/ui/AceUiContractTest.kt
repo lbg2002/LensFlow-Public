@@ -155,11 +155,11 @@ class AceUiContractTest {
     @Test fun longPressSuppressesOnlyTheMatchingReleaseTap(){
         val guard=LongPressTapGuard()
         guard.begin("a")
-        assertFalse(guard.allowTap("a",100))
-        assertTrue(guard.allowTap("b",100))
-        guard.finish(100)
-        assertFalse(guard.allowTap("a",101))
-        assertTrue(guard.allowTap("a",261))
+        assertFalse(guard.allowTap("a"))
+        assertTrue(guard.allowTap("b"))
+        assertFalse(guard.allowTap("a"))
+        guard.newGesture()
+        assertTrue(guard.allowTap("a"))
     }
     @Test fun requestedPrivacyNeverSilentlyFallsBackToOriginal(){
         assertFalse(sharePrivacyCanSubmit(true,false))

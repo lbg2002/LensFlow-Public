@@ -280,14 +280,9 @@ internal fun canMakePrivacyCopies(ready:Boolean,items:List<LensMember>):Boolean 
 /** A long-press is one selection gesture, even if the child also receives its final up-click. */
 internal class LongPressTapGuard {
     private var id:String?=null
-    private var until=Long.MIN_VALUE
-    fun begin(member:String?){id=member;until=Long.MAX_VALUE}
-    fun finish(nowMs:Long){until=nowMs+160L}
-    fun allowTap(member:String,nowMs:Long):Boolean {
-        if(member==id&&nowMs<=until)return false
-        if(nowMs>until)id=null
-        return true
-    }
+    fun newGesture(){id=null}
+    fun begin(member:String?){id=member}
+    fun allowTap(member:String):Boolean=member!=id
 }
 internal fun sharePrivacyCanSubmit(requested:Boolean,eligible:Boolean)=!requested||eligible
 internal fun destinationSummary(destination:String):String =

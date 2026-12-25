@@ -29,6 +29,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.IntSize
@@ -411,7 +412,7 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
                     if(delta!=0f){grid.scrollBy(delta);visit(point)}
                 }}
             }
-            fun end(){edgeJob?.cancel();edgeJob=null;tapGuard.finish(android.os.SystemClock.elapsedRealtime())}
+            fun end(){edgeJob?.cancel();edgeJob=null}
             try{detectDragGesturesAfterLongPress(onDragStart={p->start(p)},onDragEnd={end()},onDragCancel={end()},onDrag={ev,_->visit(ev.position);ev.consume()})}finally{end()}
         }.then(if(selecting)Modifier.pointerInput(grid){
             val seen=mutableSetOf<String>();var wanted=true;var point=Offset.Zero
@@ -425,7 +426,14 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
                 }}
             },onDragEnd={end()},onDragCancel={end()},onHorizontalDrag={ev,_->visit(ev.position);ev.consume()})}finally{end()}
         }else Modifier)
-        LazyVerticalGrid(columns=GridCells.Fixed(cols),state=grid,modifier=Modifier.fillMaxSize().then(drag).pointerInput(cols){
+        LazyVerticalGrid(columns=GridCells.Fixed(cols),state=grid,modifier=Modifier.fillMaxSize().pointerInput(grid){
+            // This node remains stable when selection mode inserts/removes its drag recognizer.
+            awaitEachGesture{
+                awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
+                tapGuard.newGesture()
+                do {val event=awaitPointerEvent(PointerEventPass.Final)}while(event.changes.any{it.pressed})
+            }
+        }.then(drag).pointerInput(cols){
             awaitEachGesture{
                 awaitFirstDown(requireUnconsumed=false)
                 var zoom=1f;var done=false
@@ -453,7 +461,7 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
                     val chosen=p.id in selected
                     val pair=p.members.map{it.format}.toSet().containsAll(listOf(Format.RAW,Format.JPEG))
                     val badge=if(pair)"RAW + J" else if(p.isVideo)p.videoBadge() else if(p.members.firstOrNull()?.format==Format.JPEG)"" else p.members.firstOrNull()?.format?.name?:""
-                    Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(3.dp)).clickable(onClick={if(tapGuard.allowTap(p.id,android.os.SystemClock.elapsedRealtime()))click(p)}).semantics{this.selected=chosen;contentDescription=p.name+" · "+p.members.size+" 个原件"+(if(badge.isNotBlank())" · "+badge else "")+(if(demo)" · 演示" else "");customActions=listOf(CustomAccessibilityAction(if(chosen)"取消选择" else "选择素材"){long(p);true},CustomAccessibilityAction("增大缩略图"){change((cols-1).coerceAtLeast(2));true},CustomAccessibilityAction("缩小缩略图"){change((cols+1).coerceAtMost(6));true})}){
+                    Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(3.dp)).clickable(onClick={if(tapGuard.allowTap(p.id))click(p)}).semantics{this.selected=chosen;contentDescription=p.name+" · "+p.members.size+" 个原件"+(if(badge.isNotBlank())" · "+badge else "")+(if(demo)" · 演示" else "");customActions=listOf(CustomAccessibilityAction(if(chosen)"取消选择" else "选择素材"){long(p);true},CustomAccessibilityAction("增大缩略图"){change((cols-1).coerceAtLeast(2));true},CustomAccessibilityAction("缩小缩略图"){change((cols+1).coerceAtMost(6));true})}){
                         GalleryCover(p.copy(previewUri=previewMap[p.id]?:p.previewUri),rev,Modifier.fillMaxSize())
                         if(chosen)Box(Modifier.fillMaxSize().border(2.dp,I.accent,RoundedCornerShape(3.dp)))
                         if(selecting)Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(24.dp).clip(RoundedCornerShape(50)).background(if(chosen)I.accent else Color.Black.copy(alpha=.56f)).border(1.dp,Color.White.copy(alpha=.8f),RoundedCornerShape(50)),contentAlignment=Alignment.Center){if(chosen)Text("✓",color=I.onAccent,fontWeight=FontWeight.Bold,fontSize=16.sp)}
