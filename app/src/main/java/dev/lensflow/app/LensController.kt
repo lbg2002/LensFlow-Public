@@ -337,15 +337,19 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         }}
         // Startup reports uncertain work, but expensive digest verification is user-triggered.
         // The first offline window is displayed before opening the potentially large job ledger.
-        val publisher=pub();val interrupted=publisher.recover().size
+        val publisher=pub();val interrupted=publisher.recover()
         val rows=book.all();val awaiting=rows.filter{it.state in setOf(dev.lensflow.core.JobState.QUEUED,dev.lensflow.core.JobState.NEEDS_RECONCILE)}.takeLast(50)
         val recentBatch=rows.filter{it.state==dev.lensflow.core.JobState.DONE&&it.batchId!=null}.maxByOrNull{it.completedAtMs?:0L}?.batchId
         val recent=recentBatch?.let{bid->rows.filter{it.batchId==bid&&it.state==dev.lensflow.core.JobState.DONE}.mapNotNull{publisher.publishedFor(it.publishedReceiptId?:it.id)?.id}.toSet().takeIf{it.isNotEmpty()}?.let{LensSavedBatch(bid.toString(),it,it.size)}}
         ui{
-            if(awaiting.isNotEmpty()||recent!=null)state=state.copy(lastSavedBatch=state.lastSavedBatch?:recent,transfers=awaiting.groupBy{it.batchId?:it.id}.map{(batch,items)->
+            val knownJobs=rows.map{it.id.toString()}.toSet()
+            val other=interrupted.filter{it.id !in knownJobs}.take(50).map{notice->
+                LensTransfer(notice.id,"上次保存 · "+notice.displayName,"需核对；不会自动重发",0,null,canReconcile=true)
+            }
+            if(awaiting.isNotEmpty()||recent!=null||other.isNotEmpty())state=state.copy(lastSavedBatch=state.lastSavedBatch?:recent,transfers=awaiting.groupBy{it.batchId?:it.id}.map{(batch,items)->
                 LensTransfer(batch.toString(),"上次传输 · ${items.size} 个文件",if(items.any{it.state==dev.lensflow.core.JobState.NEEDS_RECONCILE})"需核对是否已保存" else "未执行；重新连接并明确选择",0,null,canReconcile=items.any{it.state==dev.lensflow.core.JobState.NEEDS_RECONCILE})
-            }+state.transfers)
-            if(interrupted>0)say("有 $interrupted 项保存结果需核对，未自动重试。")
+            }+other+state.transfers)
+            if(interrupted.isNotEmpty())say("有 ${interrupted.size} 项保存结果需核对，未自动重试。")
         }
     }}
     private fun presentLocal(p:PublishedPhoto,access:MediaAvailability,all:Map<String,PublishedPhoto>,marks:Set<String>):LensPhoto {
@@ -476,7 +480,13 @@ internal class LensController(private val act:MainActivity,private val pick:()->
                 val p=publisher.publishedFor(record.id)?:runCatching{publisher.reconcileMedia(record.id.toString())}.getOrNull()
                 if(p!=null&&verifyLocal(p){stop.get()}){book.settle(record.id,true);settled++}
             }
-            val remaining=book.all().count{it.state==dev.lensflow.core.JobState.NEEDS_RECONCILE}
+            // Incoming/import operations also have a publisher receipt, not necessarily a camera queue record.
+            val known=book.all().map{it.id.toString()}.toSet()
+            for(notice in publisher.recover().filter{it.id !in known}){
+                if(stop.get())break
+                if(runCatching{publisher.reconcileMedia(notice.id)}.getOrNull()!=null)settled++
+            }
+            val remaining=book.all().count{it.state==dev.lensflow.core.JobState.NEEDS_RECONCILE}+publisher.recover().count{it.id !in known}
             ui{reloadLocal();say("已核对 $settled 项；仍有 $remaining 项需核对。未自动重发或删除文件");if(remaining==0)state=state.copy(transfers=state.transfers.map{if(it.canReconcile)it.copy(canReconcile=false,status="已完成核对")else it})}
         }
     }
