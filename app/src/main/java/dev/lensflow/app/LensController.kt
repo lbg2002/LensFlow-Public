@@ -39,10 +39,12 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     private val library=LibraryRepository(app)
     private val thumbs=ThreadPoolExecutor(1,1,20,TimeUnit.SECONDS,ArrayBlockingQueue(24),ThreadPoolExecutor.AbortPolicy())
     private val prefs=app.getSharedPreferences("preferences-v1",Context.MODE_PRIVATE)
-    private val sessionGeneration=AtomicLong()
+    private val sessions=CameraSessionCoordinator()
+    private val sessionGeneration=sessions.generation
     private val stop=AtomicBoolean()
     private val db=SessionCache(app)
-    private val book by lazy {dev.lensflow.core.QueueBook.shared(File(app.noBackupFilesDir,"transfer-book"))}
+    private val transferOwner=TransferCoordinator.shared(app)
+    private val book get()=transferOwner.book
     private var usb:UsbPhotoSession?=null
     private var usbGrant:Closeable?=null
     private var usbKey:String?=null
@@ -227,7 +229,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     private val requested=ConcurrentHashMap.newKeySet<String>()
     private val aceThumbWrites=AtomicLong()
     private val cacheEpoch=AtomicLong()
-    private val cancellation=ConcurrentHashMap<String,AtomicBoolean>()
+    private val cancellation=transferOwner.cancellation
     private val retryGroup=mutableMapOf<String,List<String>>()
     private val localTrashFence=dev.lensflow.core.ReviewFence({SystemClock.elapsedRealtime()})
     private var reviewGeneration=0L
@@ -341,7 +343,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     }
     private fun reset():Long {
         localTrashFence.invalidate()
-        val g=sessionGeneration.incrementAndGet();stopAce();stopWifi();usbGrant?.close();usbGrant=null
+        val g=sessions.invalidate();stopAce();stopWifi();usbGrant?.close();usbGrant=null
         cancellation.values.forEach{it.set(true)};requested.clear();cached.clear();saved.clear();manualPairs.clear();splitPairs.clear();retryGroup.clear()
         val prior=usb;usb=null;usbKey=null;reader=null;demo=null;camera=emptyMap()
         if(prior!=null)work {prior.close()}
@@ -590,8 +592,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         val target=tree()
         if(src is AceDirectorySession && target!=null && aceTree?.let{it.authority==target.authority && android.provider.DocumentsContract.getTreeDocumentId(it)==android.provider.DocumentsContract.getTreeDocumentId(target)}==true)
             return say("保存位置与当前素材目录相同，请选择不同的目标目录")
-        val g=sessionGeneration.get();val uuid=UUID.randomUUID().toString();val cancel=AtomicBoolean()
-        cancellation[uuid]=cancel
+        val g=sessionGeneration.get();val uuid=UUID.randomUUID().toString();val cancel=transferOwner.admit(uuid)?:return say("上一批传输正在完成或停止，请稍候")
         val members=batch.map{it.ref};val sandbox=demo;members.forEach{sandbox?.setBusy(it,true)}
         val total=if(batch.all{it.bytes!=null})runCatching{batch.fold(0L){n,a->Math.addExact(n,a.bytes!!)}}.getOrNull() else null
         val job=LensTransfer(uuid,"原图 · ${batch.size} 个文件","前台传输",0,total,canCancel=true)
