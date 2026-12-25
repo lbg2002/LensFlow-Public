@@ -29,6 +29,11 @@ data class Asset(
         require(weakIdentityHint == null || weakIdentityHint.matches(Regex("[a-f0-9]{64}")))
     }
 }
+/** A receipt can substitute for reading a current camera original only with an independent
+ * current source digest that matches that receipt. Metadata equality is necessary but insufficient.
+ * Callers must additionally revalidate the live source and destination. */
+fun canReuseOriginalDigest(asset:Asset,receiptSha:String):Boolean =
+    asset.sourceSha256?.equals(receiptSha,ignoreCase=true)==true
 data class Shot(val members:List<Asset>) {
     init { require(members.isNotEmpty() && members.size <= 2) }
 }

@@ -277,5 +277,12 @@ fun main(){
             check(QueueBook(dir).all().single().publishedReceiptId==prior)
         }finally{dir.deleteRecursively()}
     }
+    test("IDENTITY-01 same name length time is not current original digest") {
+        val old="a".repeat(64);val changed="b".repeat(64)
+        val sameMetadata=jpg.copy(sourceSha256=null)
+        check(!canReuseOriginalDigest(sameMetadata,old))
+        check(!canReuseOriginalDigest(sameMetadata.copy(sourceSha256=changed),old))
+        check(canReuseOriginalDigest(sameMetadata.copy(sourceSha256=old.uppercase()),old))
+    }
     println("PASS: $checks synthetic JVM checks; no camera, Android, or third-party apps used.")
 }
