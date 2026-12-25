@@ -86,6 +86,7 @@ object AceSdkBinding {
 private class OfficialAceSession(private val cm:ConnectivityManager,private val network:Network,private val device:CameraDevice,private val serial:String,initialStorage:List<StorageData>,private val released:()->Unit):AuthorizedAceWifi {
     private val dead=AtomicBoolean();private val closed=AtomicBoolean()
     private val currentHttp=AtomicReference<HttpURLConnection?>()
+    private val ioEpoch=java.util.concurrent.atomic.AtomicLong()
     private val known=ConcurrentHashMap.newKeySet<String>()
     private val onLost=AtomicReference<(() -> Unit)?>(null)
     private val endpoint=URI(device.file.getEndpoint())
@@ -142,6 +143,13 @@ private class OfficialAceSession(private val cm:ConnectivityManager,private val 
     override fun lookup(relativePath:String):WirelessObject? {
         requireCurrentSession()
         if(relativePath !in known)return null
+        val generation=ioEpoch.get()
+        fun checkProbe(){if(ioEpoch.get()!=generation)throw InterruptedIOException("Camera metadata read cancelled")}
+        fun <T> probe(c:HttpURLConnection,read:()->T):T{
+            if(!currentHttp.compareAndSet(null,c)){c.disconnect();throw IOException("Transfer busy")}
+            try{checkProbe();return read().also{checkProbe()}}
+            finally{currentHttp.compareAndSet(c,null);c.disconnect()}
+        }
         fun snapshot(c:HttpURLConnection,range:Boolean):WirelessObject? {
             val status=c.responseCode
             if(status==404)return null
@@ -157,16 +165,23 @@ private class OfficialAceSession(private val cm:ConnectivityManager,private val 
             return WirelessObject(relativePath,size,c.lastModified.takeIf{it>0})
         }
         val head=connection(relativePath,"HEAD")
-        try{if(head.responseCode !in listOf(405,501))return snapshot(head,false)}finally{head.disconnect()}
-        val probe=connection(relativePath,"GET")
-        probe.setRequestProperty("Range","bytes=0-0")
-        return try{snapshot(probe,true)}finally{probe.disconnect()}
+        val headResult=probe(head){
+            if(head.responseCode in listOf(405,501))Pair(false,null)
+            else Pair(true,snapshot(head,false))
+        }
+        if(headResult.first)return headResult.second
+        checkProbe()
+        val range=connection(relativePath,"GET")
+        range.setRequestProperty("Range","bytes=0-0")
+        return probe(range){snapshot(range,true)}
     }
 
     override fun openOriginal(relativePath:String):InputStream{
+        val generation=ioEpoch.get()
         val c=connection(relativePath,"GET")
         if(!currentHttp.compareAndSet(null,c)){c.disconnect();throw IOException("Transfer busy")}
         try {
+            if(ioEpoch.get()!=generation)throw InterruptedIOException("Camera original read cancelled")
             if(c.responseCode!=200 || c.contentType?.startsWith("text/",ignoreCase=true)==true || c.getHeaderField("Content-Encoding")?.let{!it.equals("identity",true)}==true)throw IOException("Not an identity media response")
             val expected=c.contentLengthLong
             val before=checked[relativePath]?:throw IOException("Original not verified")
@@ -185,7 +200,7 @@ private class OfficialAceSession(private val cm:ConnectivityManager,private val 
             }
         }catch(t:Throwable){currentHttp.compareAndSet(c,null);c.disconnect();throw t}
     }
-    override fun cancelRead(){currentHttp.getAndSet(null)?.disconnect()}
+    override fun cancelRead(){ioEpoch.incrementAndGet();currentHttp.getAndSet(null)?.disconnect()}
     override fun close(){
         if(!closed.compareAndSet(false,true))return
         dead.set(true);cancelRead();known.clear();checked.clear();if(monitoring)runCatching{cm.unregisterNetworkCallback(networkMonitor)}
