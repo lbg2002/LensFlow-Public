@@ -25,9 +25,15 @@ class CatalogWindow private constructor(private val ordered:List<Shot>,private v
     }
     companion object {
         fun create(assets:List<Asset>,query:CatalogQuery=CatalogQuery(),favorites:Set<Ref> = emptySet(),
-                   saved:Set<Ref> = emptySet(),complete:Boolean=true):CatalogWindow{
+                   saved:Set<Ref> = emptySet(),complete:Boolean=true):CatalogWindow =
+            fromShots(pairAssets(assets),query,favorites,saved,complete)
+
+        /** Filtering a known paired presentation does not repeat the physical pairing pass.
+         * Caller supplies an immutable same-generation GalleryIndex snapshot on a worker. */
+        fun fromShots(shots:List<Shot>,query:CatalogQuery=CatalogQuery(),favorites:Set<Ref> = emptySet(),
+                      saved:Set<Ref> = emptySet(),complete:Boolean=true):CatalogWindow {
             val term=query.text.trim().lowercase(Locale.ROOT)
-            val filtered=pairAssets(assets).mapNotNull{g->
+            val filtered=shots.mapNotNull{g->
                 // At least one physical member must satisfy every active filter; no unrelated sibling
                 // can turn a JPEG-only download into a supposedly saved RAW match.
                 val visible=g.members.filter{a->(query.kind==null || a.kind==query.kind) &&
