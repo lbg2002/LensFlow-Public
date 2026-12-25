@@ -491,6 +491,32 @@ internal class LensController(private val act:MainActivity,private val pick:()->
             ui{reloadLocal();say("已核对 $settled 项；仍有 $remaining 项需核对。未自动重发或删除文件");if(remaining==0)state=state.copy(transfers=state.transfers.map{if(it.canReconcile)it.copy(canReconcile=false,status="已完成核对")else it})}
         }
     }
+    private fun discardPrivateStages(){
+        if(cancellation.isNotEmpty()||importBusy.get()||shareBusy.get())return say("请先完成当前读写任务")
+        work{
+            val publisher=pub()
+            val eligible=publisher.recover().filter{it.state in setOf("FILE_STAGING","STAGED")}.map{it.id}
+            ui{
+                if(eligible.isEmpty()){say("没有确认尚未分配公开目标的私有暂存");return@ui}
+                AlertDialog.Builder(act).setTitle("清理未发布的私有暂存？")
+                    .setMessage("将核对并清理 ${eligible.size} 份应用私有中间文件；原始相机/本地相片和任何可能已经发布的文件均不动。任务不会自动重传。")
+                    .setNegativeButton("取消",null).setPositiveButton("确认清理"){_,_->
+                        if(cancellation.isNotEmpty()||importBusy.get()||shareBusy.get())return@setPositiveButton say("有活动任务，未清理")
+                        work{
+                            var count=0
+                            for(id in eligible){
+                                if(stop.get()||cancellation.isNotEmpty())break
+                                if(publisher.discardInterruptedPrivateStage(id)){
+                                    count++
+                                    book.all().firstOrNull{it.id.toString()==id&&it.state==dev.lensflow.core.JobState.NEEDS_RECONCILE}?.let{book.settle(it.id,false)}
+                                }
+                            }
+                            ui{say("已清理 $count 项私有暂存，原始与已发布文件未修改");reconcileTransfers()}
+                        }
+                    }.show()
+            }
+        }
+    }
     private fun reset():Long {
         localTrashFence.invalidate()
         val g=sessions.invalidate();burstEpoch.incrementAndGet();stopPreviewRequests(false);pagePresentation=PagePresentation();offlineCursor=null;offlineRevision=null;stopAce();stopWifi();usbGrant?.close();usbGrant=null
@@ -1076,6 +1102,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         LensAction.OpenDirectorySource->{if(cancellation.isEmpty()&&!state.connection.busy){chooseFamily(CameraFamily.INSTA_ACE_PRO);pickAce()}else say("请先完成当前任务")}
         LensAction.ConnectUsbSource->{if(cancellation.isEmpty()&&!state.connection.busy){chooseFamily(CameraFamily.CANON_R50);connect("USB",null)}else say("请先完成当前任务")}
         LensAction.ReconcileTransfers->reconcileTransfers()
+        LensAction.DiscardInterruptedPrivateStages->discardPrivateStages()
         LensAction.RestoreDefaultDestination->{if(cancellation.isNotEmpty())say("请先完成当前传输")else{prefs.edit().remove("tree").apply();state=state.copy(settings=settings());say("新文件恢复保存至本地相册，旧目录和文件保留")}}
         is LensAction.ValidateLocalVisibility->validateLocalVisibility(e.memberIds)
         is LensAction.VisibleCameraPreviews->visiblePreviews(e.photoIds,e.focusedPhotoId)
