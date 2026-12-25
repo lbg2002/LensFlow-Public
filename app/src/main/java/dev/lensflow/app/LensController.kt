@@ -52,7 +52,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     private var usbKey:String?=null
     private val visibleOnly=ConcurrentHashMap.newKeySet<String>()
     fun resumeForeground(){foreground=true;if(!stop.get()){if(reader!=null)visiblePreviews(visiblePreviewIds);pumpLocalChecks()}}
-    fun pauseForeground(){foreground=false;burstEpoch.incrementAndGet();if(state.burstLoading)state=state.copy(burstLoading=false,burstMessage="已停止候选读取，请重新请求");stopPreviewRequests(true);localTrashFence.invalidate();downloadCancel?.set(true);if(visibleOnly.isNotEmpty()){val a=aceSession;if(a!=null)Thread({a.cancelRead()},"LensFlow-pause-copy").start()};if(state.playback!=null)state=state.copy(playback=null);if(wifiResource.get()!=null||wifiForegroundAttempt||aceRadio!=null||aceLinking)reset();visibleOnly.forEach{id->cancellation[id]?.let{token->if(transferOwner.cancel(id,token)){ownedTransfers.remove(id);visibleOnly.remove(id)}}}}
+    fun pauseForeground(){foreground=false;burstEpoch.incrementAndGet();if(state.burstLoading)state=state.copy(burstLoading=false,burstMessage="已停止候选读取，请重新请求");stopPreviewRequests(true);localTrashFence.invalidate();downloadCancel?.set(true);if(visibleOnly.isNotEmpty()){val a=aceSession;if(a!=null)Thread({a.cancelRead()},"LensFlow-pause-copy").start()};if(state.playback!=null)state=state.copy(playback=null);if(wifiResource.get()!=null||wifiForegroundAttempt||aceRadio!=null||aceLinking)reset();visibleOnly.forEach{id->cancellation[id]?.let{token->if(transferOwner.cancel(id,token))queuedCancelled(id)}}}
     private var wifiForegroundAttempt=false
     private val wifiResource=java.util.concurrent.atomic.AtomicReference<Closeable?>(null)
     private var wifiSession:WifiAlbum?=null
@@ -301,7 +301,11 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     private val cacheEpoch=AtomicLong()
     private val cancellation=transferOwner.cancellation
     private val ownedTransfers=ConcurrentHashMap.newKeySet<String>()
-    private fun cancelOwnedTransfers(){ownedTransfers.forEach{id->cancellation[id]?.let{token->if(transferOwner.cancel(id,token))ownedTransfers.remove(id)}}}
+    private fun queuedCancelled(id:String){
+        ownedTransfers.remove(id);visibleOnly.remove(id)
+        if(!stop.get())state=state.copy(transfers=state.transfers.map{if(it.id==id)it.copy(status="未开始，已取消",canCancel=false,phase=TransferPhase.CANCELLED)else it})
+    }
+    private fun cancelOwnedTransfers(){ownedTransfers.forEach{id->cancellation[id]?.let{token->if(transferOwner.cancel(id,token))queuedCancelled(id)}}}
     private val retryGroup=mutableMapOf<String,List<String>>()
     private val localTrashFence=dev.lensflow.core.ReviewFence({SystemClock.elapsedRealtime()})
     private var reviewGeneration=0L
@@ -1145,7 +1149,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         }
         is LensAction.Download->dispatchDownload(e.memberIds);is LensAction.Share->share(e)
         is LensAction.ReviewDelete->review(e);is LensAction.ConfirmDelete->confirm(e.token);LensAction.DismissDelete->{localTrashFence.invalidate();reviewGeneration++;state=state.copy(deleteReview=null)}
-        is LensAction.TransferCommand->if(e.retry){retryGroup.remove(e.id)?.let(::dispatchDownload)}else{val active=cancellation[e.id];if(active!=null&&transferOwner.cancel(e.id,active)){ownedTransfers.remove(e.id);state=state.copy(transfers=state.transfers.map{if(it.id==e.id)it.copy(status="未开始，已取消",canCancel=false,phase=TransferPhase.CANCELLED)else it})};if(active!=null){val radio=aceRadio;if(radio!=null)Thread({radio.cancelRead()},"LensFlow-radio-cancel").start();val source=aceSession;if(source!=null)Thread({source.cancelRead()},"LensFlow-cancel-copy").start()};if(active!=null && wifiSession!=null)reset();say("正在停止，已完成的文件保留")}
+        is LensAction.TransferCommand->if(e.retry){retryGroup.remove(e.id)?.let(::dispatchDownload)}else{val active=cancellation[e.id];if(active!=null&&transferOwner.cancel(e.id,active))queuedCancelled(e.id);if(active!=null){val radio=aceRadio;if(radio!=null)Thread({radio.cancelRead()},"LensFlow-radio-cancel").start();val source=aceSession;if(source!=null)Thread({source.cancelRead()},"LensFlow-cancel-copy").start()};if(active!=null && wifiSession!=null)reset();say("正在停止，已完成的文件保留")}
         is LensAction.Theme->prefs.edit().putString("theme",e.value.name).apply();is LensAction.Glass->prefs.edit().putString("glass",e.value.name).apply()
         is LensAction.Columns->prefs.edit().putInt("cols",e.value.coerceIn(2,6)).apply()
         is LensAction.PresetList->{val v=e.values.map{it.trim().take(2000)}.filter{it.isNotEmpty()}.distinct().take(50);prefs.edit().putString("presets",JSONArray(v).toString()).putString("preset",e.default.takeIf{it in v}?:"").apply()}
