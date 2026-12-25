@@ -1065,11 +1065,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     private fun localBurstEvidence(p:PublishedPhoto):BurstEvidencePolicy.LocalEvidence?{
         if(p.mime!="image/jpeg"||library.inspect(p)!=MediaAvailability.AVAILABLE)return null
         return runCatching{
-            app.contentResolver.openFileDescriptor(p.uri,"r")?.use{fd->
-                val ex=android.media.ExifInterface(fd.fileDescriptor)
-                BurstEvidencePolicy.parse(p.id,ex.getAttribute("Make"),ex.getAttribute("Model"),ex.getAttribute("BodySerialNumber"),
-                    ex.getAttribute("DateTimeOriginal"),ex.getAttribute("SubSecTimeOriginal"),ex.getAttribute("OffsetTimeOriginal"))
-            }
+            app.contentResolver.openInputStream(p.uri)?.use{JpegBurstExif.read(p.id,it)}
         }.getOrNull()
     }
     private fun findBurst(source:Source,photoId:String){
