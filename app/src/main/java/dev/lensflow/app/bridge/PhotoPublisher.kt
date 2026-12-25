@@ -200,7 +200,12 @@ class PhotoPublisher(context:Context) {
                 runCatching{write(j,"VERIFY_REQUIRED")};throw PublishUncertain(id,t)
             }
             // Only remove an exact pending allocation from this call, never an existing public item.
-            val cleaned=try {val p=pending;if(p==null)true else if(tree==null) resolver.delete(p,"${MediaStore.MediaColumns.IS_PENDING}=?",arrayOf("1"))==1 else DocumentsContract.deleteDocument(resolver,p)}catch(_:Exception){false}
+            val cleaned=try {
+                val p=pending
+                if(p==null)true
+                else if(tree==null)resolver.delete(p,"${MediaStore.MediaColumns.IS_PENDING}=? AND ${MediaStore.MediaColumns.OWNER_PACKAGE_NAME}=?",arrayOf("1",app.packageName))==1
+                else false // SAF partial documents may already be visible; never blindly unlink.
+            }catch(_:Exception){false}
             runCatching{write(j,if(cleaned)"FAILED" else "VERIFY_REQUIRED")}
             if(!cleaned)throw PublishUncertain(id,t);throw t
         } finally {
