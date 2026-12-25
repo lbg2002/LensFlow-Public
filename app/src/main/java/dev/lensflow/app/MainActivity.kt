@@ -28,6 +28,7 @@ class MainActivity:ComponentActivity(){
         super.onCreate(savedInstanceState);enableEdgeToEdge()
         ctl=LensController(this,{pick.launch(arrayOf("image/*","application/octet-stream"))},{tree.launch(null)},{aceTree.launch(null)})
         setContent{ LensFlowApp(ctl.state,ctl::dispatch) }
+        if(intent?.action=="dev.lensflow.VIEW_IMPORTED_BATCH")ctl.viewImportedBatch(intent.getStringArrayListExtra("receipt_ids").orEmpty())
         ctl.start()
     }
     override fun onResume(){super.onResume();if(::ctl.isInitialized){ctl.resumeForeground();ctl.reloadLocal();ctl.firstAcePrivacy()}}

@@ -21,19 +21,25 @@ class IncomingShareActivity:Activity(){
     private var importing=false
     private var thread:Thread?=null
     private lateinit var output:TextView
+    private lateinit var resultsButton:Button
+    private val savedIds=ArrayList<String>()
     override fun onCreate(saved:Bundle?){
         super.onCreate(saved)
         title="导入到 LensFlow"
         output=TextView(this).apply{textSize=18f;setPadding(42,64,42,32)}
+        resultsButton=Button(this).apply{text="查看本批结果";isEnabled=false;setOnClickListener{
+            startActivity(Intent(this@IncomingShareActivity,dev.lensflow.app.MainActivity::class.java).setAction("dev.lensflow.VIEW_IMPORTED_BATCH").putStringArrayListExtra("receipt_ids",ArrayList(savedIds)));finish()}}
         val stop=Button(this).apply{text="返回";setOnClickListener{cancelled.set(true);finish()}}
-        setContentView(LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;addView(output);addView(stop)})
+        setContentView(LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;addView(output);addView(resultsButton);addView(stop)})
         if(saved?.getBoolean("started")==true){output.text="上次导入已中断。已保存文件将保留，请在本地相册核对。";return}
         val selected=runCatching{extract(intent)}.getOrNull()
         if(selected.isNullOrEmpty()){output.text="没有可读取的照片。请在目标应用中使用系统分享重新选择。";return}
-        output.text="仅在你确认后读取选中的 ${selected.size} 个文件。处理结果将另存，不覆盖原片。"
+        val destination=getSharedPreferences("preferences-v1",Context.MODE_PRIVATE).getString("tree",null)?.let(Uri::parse)
+        val targetLabel=destination?.let{runCatching{android.provider.DocumentsContract.getTreeDocumentId(it)}.getOrDefault("已授权目录")}?: "默认本地相册"
+        output.text="仅在你确认后读取选中的 ${selected.size} 个文件。处理结果将另存到 $targetLabel，不覆盖原片。"
         AlertDialog.Builder(this).setTitle("导入处理结果？").setMessage(output.text)
             .setNegativeButton("取消"){_,_->finish()}.setOnCancelListener{finish()}
-            .setPositiveButton("导入新文件"){_,_->import(selected)}.show()
+            .setPositiveButton("导入新文件"){_,_->import(selected,destination)}.show()
     }
     @Suppress("DEPRECATION")
     private fun extract(intent:Intent):List<Uri>{
@@ -54,7 +60,7 @@ class IncomingShareActivity:Activity(){
             require(checkUriPermission(u, Process.myPid(),Process.myUid(),Intent.FLAG_GRANT_READ_URI_PERMISSION)==PackageManager.PERMISSION_GRANTED)
         }
     }
-    private fun import(uris:List<Uri>){
+    private fun import(uris:List<Uri>,destination:Uri?){
         if(importing)return;importing=true;output.text="正在验证并保存…"
         thread=Thread({
             var success=0
@@ -72,13 +78,13 @@ class IncomingShareActivity:Activity(){
                     val name=suggested?.takeIf{raw->runCatching{CopyRules.name(raw);CopyRules.mime(raw,claimed!!)}.isSuccess}
                         ?:"LensFlow_result_${UUID.randomUUID()}.$ext"
                     require(budget>0 && (size==null||size!!<=budget)){"选中内容过大"}
-                    val photo=pub.publish(name,claimed!!,"undated",expectedBytes=size,origin="derivative",cancelled={cancelled.get()},
+                    val photo=pub.publish(name,claimed!!,"undated",expectedBytes=size,tree=destination,origin="derivative",cancelled={cancelled.get()},
                         onBytes={count->if(count>budget)throw IOException("批量内容超过容量限制")}){contentResolver.openInputStream(uri)?:throw IOException("没有读取授权")}
                     success++;budget-=photo.bytes
-                    runOnUiThread{if(!isDestroyed)output.text="已保存 $success / ${uris.size} 个新文件"}
+                    runOnUiThread{if(!isDestroyed){savedIds.add(photo.id);output.text="已保存 $success / ${uris.size} 个新文件"}}
                 }
-                runOnUiThread{if(!isDestroyed)output.text=if(cancelled.get())"已停止。已保存 $success 个文件。" else "已导入 $success 个新文件，原图未修改。"}
-            }catch(e:Exception){runOnUiThread{if(!isDestroyed)output.text="已保存 $success 个文件，其余未确认。请查看本地相册后再重试。"}}
+                runOnUiThread{if(!isDestroyed){output.text=if(cancelled.get())"已停止。已保存 $success 个文件。" else "已导入 $success 个新文件，原图未修改。";resultsButton.isEnabled=savedIds.isNotEmpty()}}
+            }catch(e:Exception){runOnUiThread{if(!isDestroyed){output.text="已保存 $success 个文件，其余未确认。请查看本地相册后再重试。";resultsButton.isEnabled=savedIds.isNotEmpty()}}}
         },"lensflow-import").apply{start()}
     }
     override fun onSaveInstanceState(out:Bundle){out.putBoolean("started",importing);super.onSaveInstanceState(out)}

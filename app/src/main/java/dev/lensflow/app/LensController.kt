@@ -275,6 +275,8 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     private val checkedLocal=ConcurrentHashMap.newKeySet<String>()
     @Volatile private var localAvailability=ConcurrentHashMap<String,MediaAvailability>()
     private val shareTargetEpoch=AtomicLong()
+    private var pendingImportedIds=emptySet<String>()
+    fun viewImportedBatch(ids:List<String>){pendingImportedIds=ids.distinct().take(12).filter{runCatching{UUID.fromString(it)}.isSuccess}.toSet()}
     private val localGen=AtomicLong()
     private val saved=ConcurrentHashMap<String,String>()
     private val manualPairs=ConcurrentHashMap<String,String>()
@@ -385,7 +387,9 @@ internal class LensController(private val act:MainActivity,private val pick:()->
                 val stable=rows.map{row->val current=access[row.id]?:MediaAvailability.CHECKING
                     if(row.members.first().availability==current)row else presentLocal(snapshot.getValue(row.id),current,snapshot,marks)}
                 val changed=state.local.map{it.id}!=stable.map{it.id}
-                state=state.copy(local=stable,localLoading=false,localRevision=state.localRevision+(if(changed)1 else 0))
+                val imported=pendingImportedIds.filter{snapshot[it]?.origin=="derivative"}.toSet();pendingImportedIds=emptySet()
+                state=state.copy(local=stable,localLoading=false,localRevision=state.localRevision+(if(changed)1 else 0),
+                    lastSavedBatch=if(imported.isNotEmpty())LensSavedBatch("imported-"+UUID.randomUUID(),imported,imported.size)else state.lastSavedBatch)
                 refreshSavedLabels()
             }}
         }catch(e:Exception){ui{if(localGen.get()==gen){state=state.copy(localLoading=false);say("本地目录暂不可读取，保留上次记录")}}}}
