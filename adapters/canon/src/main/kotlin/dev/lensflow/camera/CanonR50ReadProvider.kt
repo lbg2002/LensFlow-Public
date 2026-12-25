@@ -69,7 +69,8 @@ object CanonR50ReadProvider : WifiAlbumProvider {
             val stamp=(j.opt("lastmodifieddate") as? String)?.takeIf{it.length in 1..96 && it.none(Char::isISOControl)}?:bad()
             val p=when(j.opt("protect")){"enable"->Protection.YES;"disable"->Protection.NO;else->Protection.UNKNOWN}
             // Only a weak, observed version hint; identical-size, identical-time replacements are not detectable.
-            return Asset(ref,u.rawPath.substringAfterLast('/'),kind,"observed:$size:$stamp",size,protection=p)
+            return Asset(ref,u.rawPath.substringAfterLast('/'),kind,"observed:$size:$stamp",size,protection=p,
+                weakIdentityHint=weakMediaHint("canon-ccapi",u.rawPath,size.toString(),stamp))
         }
         @Synchronized override fun catalog(onBatch:(List<Asset>)->Unit):WifiCatalog {
             index=emptyMap();live()

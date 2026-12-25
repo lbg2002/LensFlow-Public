@@ -94,7 +94,9 @@ class AceDirectorySession private constructor(private val resolver:ContentResolv
                 val kind=mediaKind(x.name);val isProxy=proxyName(x.name)
                 if(kind==null && !isProxy)continue
                 val ref=Ref(epoch,"tree",d.id,x.id)
-                val asset=kind?.let { Asset(ref,x.name,it,"saf:${x.size}:${x.modified}",x.size) }
+                val asset=kind?.let { Asset(ref,x.name,it,"saf:${x.size}:${x.modified}",x.size,
+                    modifiedAtMs=x.modified?.takeIf{it>0},
+                    weakIdentityHint=weakMediaHint("ace-saf",d.id,x.id,x.name,x.size?.toString(),x.modified?.toString())) }
                 val entry=Entry(d.id,x,asset)
                 if(entries.putIfAbsent(x.id,entry)!=null)continue
                 if(kind==Kind.OTHER || isProxy) index.record(d.id,x.name,x.id,isProxy)

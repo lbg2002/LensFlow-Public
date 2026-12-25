@@ -17,11 +17,16 @@ data class Asset(
     val bytes:Long?=null, val capturedAtMs:Long?=null, val captureId:String?=null,
     val protection:Protection=Protection.UNKNOWN, val sourceSha256:String?=null,
     /** Set only if the adapter actually verified precision and the classifier on this firmware. */
-    val reliableSubsecondTime:Boolean=false
+    val reliableSubsecondTime:Boolean=false,
+    /** File modification time is not capture time. */
+    val modifiedAtMs:Long?=null,
+    /** A local, opaque metadata hint only. Never an authorization, physical ID or copy-skip proof. */
+    val weakIdentityHint:String?=null
 ) {
     init {
         require(name.isNotBlank() && revision.isNotBlank() && (bytes == null || bytes >= 0))
         require(sourceSha256 == null || sourceSha256.matches(Regex("[a-fA-F0-9]{64}")))
+        require(weakIdentityHint == null || weakIdentityHint.matches(Regex("[a-f0-9]{64}")))
     }
 }
 data class Shot(val members:List<Asset>) {
@@ -66,6 +71,39 @@ fun pairAssets(assets:List<Asset>):List<Shot> {
             }
         }
     }
+}
+
+/** A name-based pair requires explicit review of two exact current members; it is not a Shot. */
+data class PairCandidate(val jpeg:Asset,val raw:Asset) {
+    init { require(jpeg.kind==Kind.JPEG && raw.kind==Kind.RAW && jpeg.ref!=raw.ref) }
+}
+fun weakPairCandidates(assets:List<Asset>):List<PairCandidate>{
+    require(assets.distinctBy { it.ref }.size==assets.size)
+    val paired=pairAssets(assets).filter { it.members.size==2 }.flatMap { it.members }.mapTo(hashSetOf()){it.ref}
+    return assets.groupBy { Directory(it.ref.epoch,it.ref.storage,it.ref.folder) }.values.flatMap { dir ->
+        dir.groupBy(::stem).values.mapNotNull { same ->
+            if(same.size!=2 || same.any { it.ref in paired || !it.captureId.isNullOrBlank() })return@mapNotNull null
+            val j=same.singleOrNull { it.kind==Kind.JPEG }?:return@mapNotNull null
+            val r=same.singleOrNull { it.kind==Kind.RAW }?:return@mapNotNull null
+            if(j.capturedAtMs!=null && r.capturedAtMs!=null && j.capturedAtMs!=r.capturedAtMs)return@mapNotNull null
+            PairCandidate(j,r)
+        }
+    }
+}
+/** Only after explicit selection and confirmation. A refresh, ambiguity or version change invalidates it. */
+fun confirmedPair(candidate:PairCandidate,current:List<Asset>):Shot? =
+    weakPairCandidates(current).singleOrNull{it==candidate}?.let{Shot(listOf(it.jpeg,it.raw))}
+
+/** Opaque weak metadata association: no raw path or serial should be stored in favorites/receipts. */
+fun weakMediaHint(vararg fields:String?):String {
+    val hash=java.security.MessageDigest.getInstance("SHA-256")
+    fields.forEach { field ->
+        val bytes=field?.toByteArray(Charsets.UTF_8)
+        val len=bytes?.size?:-1
+        hash.update(java.nio.ByteBuffer.allocate(4).putInt(len).array())
+        if(bytes!=null)hash.update(bytes)
+    }
+    return hash.digest().joinToString(""){"%02x".format(Locale.ROOT,it.toInt() and 255)}
 }
 
 /** Generation-safe partial scans. Until finish(), missing rows remain visible as cached entries. */

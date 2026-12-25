@@ -59,7 +59,9 @@ class AceWirelessReadPort(private val link:AuthorizedAceWifi):SourcePort,Closeab
                 val name=m.relativePath.substringAfterLast('/')
                 val kind=mediaKind(name)?:continue
                 val parent=m.relativePath.substringBeforeLast('/',"")
-                val a=Asset(Ref(epoch,"sdk-wifi",parent,m.relativePath),name,kind,"sdk:${m.bytes}:${m.lastModifiedMs}",m.bytes)
+                val a=Asset(Ref(epoch,"sdk-wifi",parent,m.relativePath),name,kind,"sdk:${m.bytes}:${m.lastModifiedMs}",m.bytes,
+                    modifiedAtMs=m.lastModifiedMs?.takeIf{it>0},
+                    weakIdentityHint=weakMediaHint("ace-sdk",m.relativePath,m.bytes?.toString(),m.lastModifiedMs?.toString()))
                 if(known.putIfAbsent(m.relativePath,Entry(m,a))!=null){invalid.set(true);throw IOException("Camera listing repeated a file; refresh")}
                 add(a)
             }

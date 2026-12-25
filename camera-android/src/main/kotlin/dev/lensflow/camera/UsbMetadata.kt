@@ -17,6 +17,8 @@ internal data class UsbMetadata(val storageId:Int,val parent:Int,val objectHandl
         val revision = listOf(storageId,parent,objectHandle,format,name.length,name,bytes,dateCreated,dateModified).joinToString("|")
         // Reported PTP protection (0 = unprotected, 1 = read-only). Never used as a write grant.
         val protection = when (protectionStatus) { 0 -> Protection.NO; 1 -> Protection.YES; else -> Protection.UNKNOWN }
-        return Asset(ref,name,kind,revision,bytes,cap,null,protection,null)
+        return Asset(ref,name,kind,revision,bytes,cap,null,protection,null,
+            modifiedAtMs=dateModified.takeIf{it>0},
+            weakIdentityHint=weakMediaHint("usb",storageId.toString(),parent.toString(),name,bytes?.toString(),dateCreated.toString(),dateModified.toString()))
     }
 }
