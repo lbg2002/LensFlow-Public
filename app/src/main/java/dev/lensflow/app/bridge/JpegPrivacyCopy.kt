@@ -5,7 +5,7 @@ import java.util.concurrent.CancellationException
 
 /** Opt-in JPEG metadata-only derivative. Remove every APP1..APP15 and COM segment except
  * recognized color profile (ICC APP2) and Adobe APP14; preserve only a minimal EXIF orientation
- * field if it was present. APP0 is discarded (may contain thumbnails). The compressed scan bytes
+ * field if it was present. Keep canonical JFIF header (no embedded thumbnails). The compressed scan bytes
  * are copied exactly, including progressive scans and restart markers. Does not remove clues in
  * image pixels, retained color profile, or media-system metadata. No input is modified. */
 internal object JpegPrivacyCopy {
@@ -14,6 +14,7 @@ internal object JpegPrivacyCopy {
     private val exif="Exif\u0000\u0000".toByteArray(Charsets.US_ASCII)
     private val icc="ICC_PROFILE\u0000".toByteArray(Charsets.US_ASCII)
     private val adobe="Adobe".toByteArray(Charsets.US_ASCII)
+    private val jfif="JFIF\u0000".toByteArray(Charsets.US_ASCII)
 
     private fun ByteArray.starts(prefix:ByteArray)=size>=prefix.size && prefix.indices.all{this[it]==prefix[it]}
     private fun orientation(data:ByteArray):Int? {
@@ -59,7 +60,7 @@ internal object JpegPrivacyCopy {
         fun payload():ByteArray{val n=(need() shl 8)or need();require(n>=2);return ByteArray(n-2){need().toByte()}}
         require(need()==255&&need()==216){"只支持有效 JPEG"}
         marker(output,216)
-        var scan=false;var hasFrame=false;var scans=0;var removed=0;var seenExif=false;var direction:Int?=null
+        var scan=false;var hasFrame=false;var scans=0;var removed=0;var seenExif=false;var seenJfif=false;var direction:Int?=null
         while(true){
             var m:Int
             if(scan){
@@ -87,6 +88,15 @@ internal object JpegPrivacyCopy {
             require(m!=216&&m!=0&&m !in 208..215&&m!=1){"不支持的独立 JPEG marker"}
             val p=payload()
             when {
+                m==224&&p.starts(jfif)->{
+                    require(!seenJfif&&p.size>=14){"JFIF 头有歧义"};seenJfif=true
+                    val w=p[12].toInt()and 255;val h=p[13].toInt()and 255
+                    require(p.size==14+w*h*3){"JFIF 缩略图长度无效"}
+                    val header=p.copyOf(14);header[12]=0;header[13]=0
+                    if(verify)require(p.contentEquals(header)){"JFIF仍包含缩略图"}
+                    else if(p.size!=14)removed++
+                    marker(output,m,header)
+                }
                 m==225&&p.starts(exif)->{
                     require(!seenExif){"多个 EXIF 段，无法安全确认方向"};seenExif=true
                     direction=orientation(p)
