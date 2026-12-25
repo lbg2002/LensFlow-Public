@@ -6,7 +6,7 @@ Public build (the default, no vendor Maven repository, no vendor binaries):
 
     ./gradlew --no-daemon --max-workers=2 :core:coreChecks :camera-android:testDebugUnitTest :ace-camera:testDebugUnitTest :app:testDebugUnitTest :app:assembleCompact
 
-Compact is deliberately unsigned. Distribution uses a separate project-owned key, never a shared debug key. The community package is dev.lensflow.app.community.preview; its update endpoint uses LensFlow-Public. It cannot overwrite the private camera edition.
+Compact is deliberately unsigned for both editions; only debug builds contain the synthetic demo. Distribution uses a separate project-owned key, never a shared debug key. The community package is dev.lensflow.app.community.preview; its update endpoint uses LensFlow-Public. It cannot overwrite the private camera edition.
 
 Full build (dual-camera edition, from the same public source; official authorized Maven access still required):
 
