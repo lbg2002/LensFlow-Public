@@ -24,6 +24,6 @@ for p in sorted(root.rglob('*')):
  data=p.read_bytes()
  if p.suffix!='.jar':
   for marker in (b'drive.google.com/file/',b'chatgpt.com/c/',b'BEGIN PRIVATE KEY',b'BEGIN RSA PRIVATE KEY',b'github_pat_',b'ghp_',b'/home/lbg2002/',b'ver120',b'ver100',b'CanonR50ReadProvider'):
-   if marker in data and name!='scripts/public_manifest.py' and not ((name in adapter_paths or name=="docs/review-0.3.2/README.md") and marker in (b'ver120',b'ver100',b'CanonR50ReadProvider')):raise ValueError("restricted marker in "+name)
+   if marker in data and name!='scripts/public_manifest.py' and not ((name in adapter_paths or name in {"docs/review-0.3.2/README.md","docs/PROTOCOL-0.4.0.md"}) and marker in (b'ver120',b'ver100',b'CanonR50ReadProvider')):raise ValueError("restricted marker in "+name)
  files.append({"path":name,"mode":"100755" if name=="gradlew" else "100644","sha":sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest(),"sha256":sha256(data).hexdigest()})
 print(json.dumps(files,ensure_ascii=False))
