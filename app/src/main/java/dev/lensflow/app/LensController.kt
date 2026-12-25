@@ -273,6 +273,8 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     @Volatile private var libraryReceipts=emptyMap<String,PublishedPhoto>()
     @Volatile private var loadedLibraryRevision=-1L
     private val checkedLocal=ConcurrentHashMap.newKeySet<String>()
+    @Volatile private var localVisibleDesired=emptyList<String>()
+    private var localCheckActive=false
     @Volatile private var localAvailability=ConcurrentHashMap<String,MediaAvailability>()
     private val shareTargetEpoch=AtomicLong()
     private var pendingImportedIds=emptySet<String>()
@@ -352,7 +354,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         if(stop.get())return
         val gen=localGen.incrementAndGet()
         val previous=state.local
-        val validate=if(previous.isEmpty())emptySet() else checkedLocal.toSet()
+        val validate=if(previous.isEmpty())emptySet() else localVisibleDesired.toSet()
         val access=ConcurrentHashMap<String,MediaAvailability>()
         localAvailability=access;checkedLocal.clear()
         state=state.copy(localLoading=true)
@@ -366,7 +368,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
             }
             if(previous.isEmpty()){
                 val initial=all.toMap();val rows=initial.values.map{presentLocal(it,MediaAvailability.CHECKING,initial,favorites())}
-                ui{if(localGen.get()==gen){libraryReceipts=initial;copies=emptyMap();state=state.copy(local=rows,localLoading=true)}}
+                ui{if(localGen.get()==gen){libraryReceipts=initial;copies=emptyMap();state=state.copy(local=rows,localLoading=true);pumpLocalChecks()}}
             }
             // First-screen metadata is available even while additional receipt pages are being read.
             // Visible provider I/O is dispatched to a separate, single-worker queue.
@@ -390,29 +392,45 @@ internal class LensController(private val act:MainActivity,private val pick:()->
                 val imported=pendingImportedIds.filter{snapshot[it]?.origin=="derivative"}.toSet();pendingImportedIds=emptySet()
                 state=state.copy(local=stable,localLoading=false,localRevision=state.localRevision+(if(changed)1 else 0),
                     lastSavedBatch=if(imported.isNotEmpty())LensSavedBatch("imported-"+UUID.randomUUID(),imported,imported.size)else state.lastSavedBatch)
-                refreshSavedLabels()
+                refreshSavedLabels();pumpLocalChecks()
             }}
         }catch(e:Exception){ui{if(localGen.get()==gen){state=state.copy(localLoading=false);say("本地目录暂不可读取，保留上次记录")}}}}
     }
     private fun validateLocalVisibility(ids:List<String>){
-        if(stop.get())return
+        localVisibleDesired=ids.distinct().take(80)
+        pumpLocalChecks()
+    }
+    private fun pumpLocalChecks(){
+        if(stop.get()||localCheckActive)return
         val g=localGen.get();val access=localAvailability
-        val selected=ids.distinct().take(80).filter{it in libraryReceipts && checkedLocal.add(it)}
-        if(selected.isEmpty())return
-        // Bounded visible request history; no timer or continuous provider polling.
-        if(checkedLocal.size>240){checkedLocal.retainAll(selected.toSet());checkedLocal.addAll(selected)}
         val all=libraryReceipts
+        val desired=localVisibleDesired.toSet()
+        val selected=desired.filter{it in all&&it !in checkedLocal}
+        if(selected.isEmpty())return
+        localCheckActive=true
         libraryChecksIo.execute{
-            val result=selected.mapNotNull{id->if(g!=localGen.get()||stop.get())null else all[id]?.let{it to library.inspect(it)}}
-            ui{if(g==localGen.get()){
-                val current=libraryReceipts
-                val known=result.filter{(p,_)->current[p.id]==p}
-                known.forEach{(p,status)->access[p.id]=status}
-                val byId=known.associate{it.first.id to it.second}
-                val next=copies.toMutableMap();known.forEach{(p,status)->if(status==MediaAvailability.AVAILABLE)next[p.id]=p else next.remove(p.id)}
-                copies=next.toMap();val marks=favorites()
-                state=state.copy(local=state.local.map{p->byId[p.id]?.let{presentLocal(current.getValue(p.id),it,current,marks)}?:p})
-            }}
+            val result=ArrayList<Pair<PublishedPhoto,MediaAvailability>>()
+            try{for(id in selected){
+                if(g!=localGen.get()||stop.get())break
+                if(id !in localVisibleDesired)continue
+                val p=all[id]?:continue
+                result.add(p to library.inspect(p))
+            }}finally{
+                ui{
+                    localCheckActive=false
+                    if(g==localGen.get()){
+                        val current=libraryReceipts
+                        val known=result.filter{(p,_)->current[p.id]==p}
+                        known.forEach{(p,status)->access[p.id]=status;checkedLocal.add(p.id)}
+                        if(checkedLocal.size>240){checkedLocal.retainAll(localVisibleDesired.toSet())}
+                        val byId=known.associate{it.first.id to it.second}
+                        val next=copies.toMutableMap();known.forEach{(p,status)->if(status==MediaAvailability.AVAILABLE)next[p.id]=p else next.remove(p.id)}
+                        copies=next.toMap();val marks=favorites()
+                        state=state.copy(local=state.local.map{p->byId[p.id]?.let{presentLocal(current.getValue(p.id),it,current,marks)}?:p})
+                    }
+                    pumpLocalChecks()
+                }
+            }
         }
     }
     private fun reconcileTransfers(){
