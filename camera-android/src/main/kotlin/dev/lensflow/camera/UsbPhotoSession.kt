@@ -22,12 +22,15 @@ private data class Issued(val storage: Int, val parent: Int, val handle: Int, va
 class UsbPhotoSession internal constructor(
     private val cache: File, vendor: Int, product: Int, private val device: MtpDevice,
     private val isPresent: () -> Boolean, private val releaseReceiver: () -> Unit
-) : SourcePort, Closeable {
+) : SourcePort, Closeable, PagedCameraCatalog {
     private val epoch = Epoch("usb:$vendor:$product", UUID.randomUUID().toString(), UUID.randomUUID().toString())
     private val valid = AtomicBoolean(true)
     private val released = AtomicBoolean(false)
     private val issued = HashMap<Ref, Issued>()
     private var generation = 0L
+    private var scan:Iterator<Issued>?=null
+    private var incomplete=false
+    private var finished=false
 
     private fun checkLive() {
         check(Looper.myLooper() != Looper.getMainLooper()) { "USB 读取不能阻塞主线程" }
@@ -38,43 +41,63 @@ class UsbPhotoSession internal constructor(
             i.dateCreated,i.dateModified,i.protectionStatus).toAsset(ref)
     }
 
-    @Synchronized fun catalog(limit: Int = 10_000, onBatch: (List<Asset>) -> Unit = {}): UsbCatalog {
-        require(limit in 1..CameraLimits.MAX_ASSETS); checkLive()
-        issued.clear(); val gen = ++generation
-        val storage = device.storageIds ?: throw IOException("相机没有返回存储卡目录")
-        val q = ArrayDeque<Folder>()
-        storage.distinct().forEach { q.add(Folder(it, -1, 0)) } // PTP all-ones parent: root only (0 = all objects).
-        val visited = HashSet<Pair<Int,Int>>()
-        val seenHandles = HashSet<Pair<Int,Int>>()
-        val assets = ArrayList<Asset>(); val batch = ArrayList<Asset>(64)
-        var complete = true; var examined = 0
-        scan@ while (q.isNotEmpty()) {
+    /** MTP returns whole directory handle arrays; we only perform bounded per-object metadata
+     * reads between user-visible pages, and never treat a handle as persistent across scans. */
+    private fun entries(gen:Long):Sequence<Issued> = sequence {
+        val storage=device.storageIds?:throw IOException("相机没有返回存储卡目录")
+        val q=ArrayDeque<Folder>()
+        storage.distinct().forEach{q.add(Folder(it,-1,0))}
+        val visited=HashSet<Pair<Int,Int>>();val seenHandles=HashSet<Pair<Int,Int>>()
+        var examined=0;var accepted=0
+        scan@ while(q.isNotEmpty()){
             checkLive()
-            val f = q.removeFirst()
-            if (!visited.add(f.storage to f.parent)) { complete = false; continue }
-            if (visited.size > CameraLimits.MAX_DIRECTORIES || f.depth > CameraLimits.MAX_DEPTH) { complete = false; break }
-            val handles = device.getObjectHandles(f.storage, 0, f.parent)
-            if (handles == null) { complete = false; continue }
-            for (h in handles) {
-                if (++examined > CameraLimits.MAX_OBJECTS || assets.size >= limit) { complete = false; break@scan }
-                if (!valid.get() || Thread.currentThread().isInterrupted) throw IOException("目录读取已中断")
-                if (!seenHandles.add(f.storage to h)) { complete = false; continue }
-                val info = device.getObjectInfo(h)
-                if (info == null || info.storageId != f.storage || info.objectHandle != h ||
-                    !(info.parent == f.parent || (f.parent == -1 && info.parent == 0))) { complete = false; continue }
-                if (info.format == MtpConstants.FORMAT_ASSOCIATION) {
-                    if (q.size + visited.size >= CameraLimits.MAX_DIRECTORIES) { complete = false; continue }
-                    q.add(Folder(f.storage, h, f.depth + 1)); continue
+            val f=q.removeFirst()
+            if(!visited.add(f.storage to f.parent)){incomplete=true;continue}
+            if(visited.size>CameraLimits.MAX_DIRECTORIES||f.depth>CameraLimits.MAX_DEPTH){incomplete=true;break}
+            val handles=device.getObjectHandles(f.storage,0,f.parent)
+            if(handles==null){incomplete=true;continue}
+            for(h in handles){
+                if(++examined>CameraLimits.MAX_OBJECTS||accepted>=CameraLimits.MAX_ASSETS){incomplete=true;break@scan}
+                if(!valid.get()||Thread.currentThread().isInterrupted)throw IOException("目录读取已中断")
+                if(!seenHandles.add(f.storage to h)){incomplete=true;continue}
+                val info=device.getObjectInfo(h)
+                if(info==null||info.storageId!=f.storage||info.objectHandle!=h||
+                     !(info.parent==f.parent||(f.parent==-1&&info.parent==0))){incomplete=true;continue}
+                if(info.format==MtpConstants.FORMAT_ASSOCIATION){
+                    if(q.size+visited.size>=CameraLimits.MAX_DIRECTORIES){incomplete=true;continue}
+                    q.add(Folder(f.storage,h,f.depth+1));continue
                 }
-                val ref = Ref(epoch,f.storage.toString(),f.parent.toString(),"$gen:$h")
-                val a = meta(info, ref) ?: continue
-                issued[ref] = Issued(f.storage,info.parent,h,a)
-                assets.add(a); batch.add(a)
-                if (batch.size == 64) { onBatch(batch.toList()); batch.clear() }
+                val ref=Ref(epoch,f.storage.toString(),f.parent.toString(),"$gen:$h")
+                val a=meta(info,ref)?:continue
+                accepted++;yield(Issued(f.storage,info.parent,h,a))
             }
         }
-        checkLive(); if (batch.isNotEmpty()) onBatch(batch.toList())
-        return UsbCatalog(assets.toList(),complete)
+    }
+    @Synchronized override fun nextCatalogPage(limit:Int):CameraCatalogPage{
+        require(limit in 1..128);checkLive()
+        if(finished)return CameraCatalogPage(emptyList(),false,!incomplete)
+        val iter=scan?:entries(++generation).iterator().also{scan=it}
+        try{
+            val page=ArrayList<Asset>(limit)
+            while(page.size<limit&&iter.hasNext()){
+                val i=iter.next();check(issued.put(i.asset.ref,i)==null);page+=i.asset
+            }
+            val more=iter.hasNext();checkLive()
+            if(!more){finished=true;scan=null}
+            return CameraCatalogPage(page,more,!more&&!incomplete)
+        }catch(e:Exception){invalidate();throw e}
+    }
+    @Synchronized fun catalog(limit:Int=10_000,onBatch:(List<Asset>)->Unit={}):UsbCatalog{
+        require(limit in 1..CameraLimits.MAX_ASSETS);checkLive()
+        issued.clear();scan=null;incomplete=false;finished=false
+        val results=ArrayList<Asset>()
+        while(results.size<limit){
+            val page=nextCatalogPage(minOf(64,limit-results.size))
+            results+=page.items
+            if(page.items.isNotEmpty())onBatch(page.items)
+            if(!page.hasMore)return UsbCatalog(results,page.complete)
+        }
+        return UsbCatalog(results,false)
     }
     @Synchronized override fun stat(ref: Ref): Asset? {
         checkLive()

@@ -49,6 +49,12 @@ interface VerifiedOriginalSource : SourcePort {
 }
 class SourceChangedException(message:String):java.io.IOException(message)
 
+/** A page is a coverage slice, never an entire-card assertion until complete==true. */
+data class CameraCatalogPage(val items:List<Asset>,val hasMore:Boolean,val complete:Boolean) {
+    init {require(!(hasMore&&complete))}
+}
+interface PagedCameraCatalog { fun nextCatalogPage(limit:Int=64):CameraCatalogPage }
+
 private data class Directory(val epoch:Epoch,val storage:String,val folder:String)
 private fun stem(a:Asset) = a.name.substringBeforeLast('.', a.name).lowercase(Locale.ROOT)
 

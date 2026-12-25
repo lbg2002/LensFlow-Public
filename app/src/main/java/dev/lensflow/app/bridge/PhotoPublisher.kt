@@ -121,7 +121,7 @@ class PhotoPublisher(context:Context) {
         val stage=if(reuseVerifiedStage!=null){
             val root=File(app.cacheDir,"camera-stage").canonicalFile
             require(origin=="camera"&&jobId!=null&&verifiedStageSha256?.matches(Regex("[a-fA-F0-9]{64}"))==true){"缺少已核验的相机暂存凭据"}
-            require(reuseVerifiedStage.isFile&&reuseVerifiedStage.canonicalFile==reuseVerifiedStage.absoluteFile&&
+            require(reuseVerifiedStage.isFile&&!java.nio.file.Files.isSymbolicLink(reuseVerifiedStage.toPath())&&
                 reuseVerifiedStage.canonicalFile.parentFile==root && reuseVerifiedStage.name.matches(Regex("transfer-[0-9]+[.]tmp"))&&
                 expectedBytes!=null&&expectedBytes==reuseVerifiedStage.length()&&expectedBytes in 1..CopyRules.MAX_BYTES){"相机暂存不属于当前只读操作"}
             reuseVerifiedStage

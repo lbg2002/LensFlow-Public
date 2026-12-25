@@ -42,11 +42,14 @@ object CanonR50ReadProvider : WifiAlbumProvider {
         val v=opt(k);return when(v){is Int->v.toLong();is Long->v;else->bad()}.takeIf{it>=0}?:bad()
     }
     private data class Entry(val link:URI,val a:Asset)
-    private class Album(val r:BoundWifiReader,val content:URI):WifiAlbum {
+    private class Album(val r:BoundWifiReader,val content:URI):WifiAlbum,PagedCameraCatalog {
         // These random values are session scopes, NOT physical camera/card fingerprints.
         private val epoch=Epoch("r50-wifi",UUID.randomUUID().toString(),UUID.randomUUID().toString())
         @Volatile private var closed=false
-        private var index=emptyMap<Ref,Entry>()
+        private val index=LinkedHashMap<Ref,Entry>()
+        private var scan:Iterator<Entry>?=null
+        private var incomplete=false
+        private var finished=false
         private fun live(){if(closed || Thread.currentThread().isInterrupted)throw IOException("相机会话已中止")}
         override fun close(){closed=true;r.close()}
         private fun json(u:URI):JSONObject {live();return r.obj(u)}
@@ -72,38 +75,63 @@ object CanonR50ReadProvider : WifiAlbumProvider {
             return Asset(ref,u.rawPath.substringAfterLast('/'),kind,"observed:$size:$stamp",size,protection=p,
                 weakIdentityHint=weakMediaHint("canon-ccapi",u.rawPath,size.toString(),stamp))
         }
-        @Synchronized override fun catalog(onBatch:(List<Asset>)->Unit):WifiCatalog {
-            index=emptyMap();live()
-            val current=LinkedHashMap<Ref,Entry>()
-            val batch=ArrayList<Asset>()
-            var complete=true; var directories=0;var pageReads=0
-            try {
-                scan@ for(s in list(content,content,16))for(d in list(s,s,1024)){
-                    if(++directories>512){complete=false;break@scan}
-                    val total=json(withQuery(d,"kind=number"))
-                    val n=total.nonnegative("contentsnumber");val pages=total.nonnegative("pagenumber")
-                    if(n>1_000_000 || pages>10_000 || (n>0 && pages!=(n+99)/100) || (n==0L && pages !in 0..1))bad()
-                    if(n==0L)continue
-                    val seen=HashSet<URI>();var count=0L
-                    for(i in 1..pages.toInt()){
-                        if(++pageReads>128){complete=false;break@scan}
-                        val files=list(withQuery(d,"kind=list&page=$i"),d,100)
-                        if(files.isEmpty())bad()
-                        for(u in files){
-                            if(!seen.add(u))bad();count++
-                            val ext=u.rawPath.substringAfterLast('.', "").lowercase(Locale.ROOT)
-                            val kind=when(ext){"jpg","jpeg"->Kind.JPEG;"cr3"->Kind.RAW;else->continue}
-                            if(current.size>=1000){complete=false;break@scan}
-                            val ref=Ref(epoch,s.rawPath,d.rawPath,UUID.randomUUID().toString())
-                            val asset=meta(u,ref,kind);current[ref]=Entry(u,asset);batch+=asset
-                            if(batch.size==16){onBatch(batch.toList());batch.clear()}
-                        }
+        /** Existing documented one-based page endpoints. Lazy iterator pauses between UI requests. */
+        private fun entries():Sequence<Entry> = sequence {
+            var directories=0;var pageReads=0;var accepted=0
+            scan@ for(st in list(content,content,16))for(d in list(st,st,1024)){
+                live()
+                if(++directories>512){incomplete=true;break@scan}
+                val total=json(withQuery(d,"kind=number"))
+                val n=total.nonnegative("contentsnumber");val pages=total.nonnegative("pagenumber")
+                if(n>1_000_000 || pages>10_000 || (n>0 && pages!=(n+99)/100) || (n==0L && pages !in 0..1))bad()
+                if(n==0L)continue
+                val seen=HashSet<URI>();var count=0L
+                for(i in 1..pages.toInt()){
+                    if(++pageReads>128){incomplete=true;break@scan}
+                    val files=list(withQuery(d,"kind=list&page=$i"),d,100)
+                    if(files.isEmpty())bad()
+                    for(u in files){
+                        live()
+                        if(!seen.add(u))bad();count++
+                        val ext=u.rawPath.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                        val kind=when(ext){"jpg","jpeg"->Kind.JPEG;"cr3"->Kind.RAW;else->continue}
+                        if(accepted>=CameraLimits.MAX_ASSETS){incomplete=true;break@scan}
+                        val ref=Ref(epoch,st.rawPath,d.rawPath,UUID.randomUUID().toString())
+                        val asset=meta(u,ref,kind);accepted++
+                        yield(Entry(u,asset))
                     }
-                    if(count!=n)bad()
                 }
-                if(batch.isNotEmpty())onBatch(batch.toList())
-                live();index=current;return WifiCatalog(current.values.map{it.a},complete)
+                if(count!=n)bad()
+            }
+        }
+        @Synchronized override fun nextCatalogPage(limit:Int):CameraCatalogPage{
+            require(limit in 1..128);live()
+            if(finished)return CameraCatalogPage(emptyList(),false,!incomplete)
+            val iter=scan?:entries().iterator().also{scan=it}
+            try{
+                val result=ArrayList<Asset>(limit)
+                while(result.size<limit && iter.hasNext()){
+                    val e=iter.next()
+                    check(index.put(e.a.ref,e)==null)
+                    result+=e.a
+                }
+                val more=iter.hasNext()
+                live()
+                if(!more){finished=true;scan=null}
+                return CameraCatalogPage(result,more,!more&&!incomplete)
             }catch(e:Exception){close();throw e}
+        }
+        @Synchronized override fun catalog(onBatch:(List<Asset>)->Unit):WifiCatalog {
+            live()
+            // Legacy full-scan client retains its previous 1,000-row request budget; callers
+            // needing more explicitly use nextCatalogPage. Reset invalidates all prior refs.
+            index.clear();scan=null;incomplete=false;finished=false
+            while(index.size<1000){
+                val page=nextCatalogPage(minOf(64,1000-index.size))
+                if(page.items.isNotEmpty())onBatch(page.items)
+                if(!page.hasMore)return WifiCatalog(index.values.map{it.a},page.complete)
+            }
+            return WifiCatalog(index.values.map{it.a},false)
         }
         private fun entry(ref:Ref):Entry {live();return index[ref]?:throw IOException("所选对象不是当前目录的成员")}
         @Synchronized override fun stat(ref:Ref):Asset? {
