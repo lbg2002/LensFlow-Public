@@ -230,6 +230,8 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     private val aceThumbWrites=AtomicLong()
     private val cacheEpoch=AtomicLong()
     private val cancellation=transferOwner.cancellation
+    private val ownedTransfers=ConcurrentHashMap.newKeySet<String>()
+    private fun cancelOwnedTransfers(){ownedTransfers.forEach{cancellation[it]?.set(true)}}
     private val retryGroup=mutableMapOf<String,List<String>>()
     private val localTrashFence=dev.lensflow.core.ReviewFence({SystemClock.elapsedRealtime()})
     private var reviewGeneration=0L
@@ -344,7 +346,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     private fun reset():Long {
         localTrashFence.invalidate()
         val g=sessions.invalidate();stopAce();stopWifi();usbGrant?.close();usbGrant=null
-        cancellation.values.forEach{it.set(true)};requested.clear();cached.clear();saved.clear();manualPairs.clear();splitPairs.clear();retryGroup.clear()
+        cancelOwnedTransfers();requested.clear();cached.clear();saved.clear();manualPairs.clear();splitPairs.clear();retryGroup.clear()
         val prior=usb;usb=null;usbKey=null;reader=null;demo=null;camera=emptyMap()
         if(prior!=null)work {prior.close()}
         state=state.copy(aceFolderLabel=null,aceHasMore=false,playback=null,connection=LensConnection(usbEnabled=true,wifiEnabled=BuildConfig.PRIVATE_CAMERA_EDITION,wifiAlbumEnabled=ApprovedWifiProfiles.active!=null),deleteReview=null,cameraRevision=state.cameraRevision+1,cameraEpoch=state.cameraEpoch+1,camera=if(state.cameraFamily==CameraFamily.INSTA_ACE_PRO)emptyList() else state.camera.map{ it.copy(previewLabel="离线缓存",members=it.members.map{m->m.copy(readable=false,deleteAllowed=false)}) })
@@ -593,6 +595,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         if(src is AceDirectorySession && target!=null && aceTree?.let{it.authority==target.authority && android.provider.DocumentsContract.getTreeDocumentId(it)==android.provider.DocumentsContract.getTreeDocumentId(target)}==true)
             return say("保存位置与当前素材目录相同，请选择不同的目标目录")
         val g=sessionGeneration.get();val uuid=UUID.randomUUID().toString();val cancel=transferOwner.admit(uuid)?:return say("上一批传输正在完成或停止，请稍候")
+        ownedTransfers.add(uuid)
         val members=batch.map{it.ref};val sandbox=demo;members.forEach{sandbox?.setBusy(it,true)}
         val total=if(batch.all{it.bytes!=null})runCatching{batch.fold(0L){n,a->Math.addExact(n,a.bytes!!)}}.getOrNull() else null
         val job=LensTransfer(uuid,"原图 · ${batch.size} 个文件","前台传输",0,total,canCancel=true)
@@ -639,12 +642,12 @@ internal class LensController(private val act:MainActivity,private val pick:()->
                 val remaining=ids.distinct()-finished.toSet()
                 ui{if(valid(g)&&!uncertain)retryGroup[uuid]=remaining}
                 update(if(uncertain)"结果需核对，禁止自动重试" else if(abort())"已中止；已保存 ${finished.size} 个" else "部分完成 ${finished.size}/${batch.size}："+(e.message?:"失败"),bytes,true,!uncertain&&valid(g)&&remaining.isNotEmpty())
-            }finally{members.forEach{sandbox?.setBusy(it,false)};cancellation.remove(uuid);visibleOnly.remove(uuid);ui{if(publishedIds.isNotEmpty())state=state.copy(lastSavedBatch=LensSavedBatch(uuid,publishedIds.toSet(),publishedIds.size));reloadLocal();if(valid(g))refreshSavedLabels()}}
+            }finally{members.forEach{sandbox?.setBusy(it,false)};cancellation.remove(uuid,cancel);ownedTransfers.remove(uuid);visibleOnly.remove(uuid);ui{if(publishedIds.isNotEmpty())state=state.copy(lastSavedBatch=LensSavedBatch(uuid,publishedIds.toSet(),publishedIds.size));reloadLocal();if(valid(g))refreshSavedLabels()}}
         }
         fun foreground(){visibleOnly.add(uuid);work{execute(null)}}
         val device=usbKey?.let{runCatching{UsbCameraHost(app).authorizedDevice(it)}.getOrNull()}
         if(device==null || (batch.size<3 && (total?:0)<64L*1024*1024)){foreground();return}
-        val start=ConnectedTransferService.runWhileVisible(act,"相机原图传输",ActiveCameraLink.Usb(device),work={execute(it)},done={ok,why->if(!ok)ui{if(cancellation.remove(uuid)!=null){members.forEach{sandbox?.setBusy(it,false)};state=state.copy(transfers=state.transfers.map{if(it.id==uuid)it.copy(status=why,canCancel=false)else it});say(why)}}})
+        val start=ConnectedTransferService.runWhileVisible(act,"相机原图传输",ActiveCameraLink.Usb(device),work={execute(it)},done={ok,why->if(!ok)ui{if(cancellation.remove(uuid,cancel)){ownedTransfers.remove(uuid);members.forEach{sandbox?.setBusy(it,false)};state=state.copy(transfers=state.transfers.map{if(it.id==uuid)it.copy(status=why,canCancel=false)else it});say(why)}}})
         if(start!=FgsStart.REQUESTED)foreground()
     }
     private fun sameDestination(p:PublishedPhoto,tree:Uri?,day:String):Boolean=try{
@@ -893,6 +896,6 @@ internal class LensController(private val act:MainActivity,private val pick:()->
             }
         }
     }
-    fun close(){aceConsentDialog?.dismiss();aceConsentDialog=null;downloadCancel?.set(true);stopAce();stopWifi();localTrashFence.invalidate();stop.set(true);sessionGeneration.incrementAndGet();cancellation.values.forEach{it.set(true)};usbGrant?.close();val s=usb;usb=null
+    fun close(){aceConsentDialog?.dismiss();aceConsentDialog=null;downloadCancel?.set(true);stopAce();stopWifi();localTrashFence.invalidate();stop.set(true);sessions.invalidate();cancelOwnedTransfers();usbGrant?.close();val s=usb;usb=null
         thumbs.shutdownNow();io.shutdownNow();libraryIo.shutdownNow();Thread({runCatching{s?.close()};runCatching{db.close()}},"LensFlow-close").start()}
 }
