@@ -41,7 +41,7 @@ data class DeleteReview(
     val allowed:Boolean, val reason:String = ""
 )
 data class LensPlayback(val uri:String,val name:String,val proxy:Boolean)
-data class LensSavedBatch(val batchId:String,val memberIds:Set<String>,val successCount:Int)
+data class LensSavedBatch(val batchId:String,val memberIds:Set<String>,val successCount:Int,val openOnArrival:Boolean=false,val isDerivative:Boolean=false)
 data class LensScreenState(
     val camera:List<LensPhoto> = emptyList(), val local:List<LensPhoto> = emptyList(),
     val connection:LensConnection = LensConnection(), val transfers:List<LensTransfer> = emptyList(),
@@ -276,3 +276,19 @@ internal enum class ViewerAction{DETAIL,DOWNLOAD,SHARE,DELETE,FAVORITE,COMPARE,P
 
 internal fun canMakePrivacyCopies(ready:Boolean,items:List<LensMember>):Boolean =
     ready&&items.isNotEmpty()&&items.all{it.readable&&it.format==Format.JPEG&&it.bytes!=null&&it.bytes in 1..(64L*1024*1024)}
+
+/** A long-press is one selection gesture, even if the child also receives its final up-click. */
+internal class LongPressTapGuard {
+    private var id:String?=null
+    private var until=Long.MIN_VALUE
+    fun begin(member:String?){id=member;until=Long.MAX_VALUE}
+    fun finish(nowMs:Long){until=nowMs+160L}
+    fun allowTap(member:String,nowMs:Long):Boolean {
+        if(member==id&&nowMs<=until)return false
+        if(nowMs>until)id=null
+        return true
+    }
+}
+internal fun sharePrivacyCanSubmit(requested:Boolean,eligible:Boolean)=!requested||eligible
+internal fun destinationSummary(destination:String):String =
+    if(destination.startsWith("本地相册"))"本地相册" else destination

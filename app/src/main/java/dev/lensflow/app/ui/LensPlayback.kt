@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.*
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -30,8 +31,9 @@ import androidx.lifecycle.LifecycleOwner
     val view=LocalView.current
     DisposableEffect(view,dark) {
         val activity=generateSequence(view.context){ (it as? ContextWrapper)?.baseContext?.takeIf{next->next!==it} }.filterIsInstance<Activity>().firstOrNull()
-        val decor=activity?.window?.decorView
-        val controller=activity?.let{WindowCompat.getInsetsController(it.window,it.window.decorView)}
+        val window=generateSequence(view.parent){it.parent}.filterIsInstance<DialogWindowProvider>().firstOrNull()?.window?:activity?.window
+        val decor=window?.decorView
+        val controller=window?.let{WindowCompat.getInsetsController(it,it.decorView)}
         val owner=activity as? LifecycleOwner
         val status=controller?.isAppearanceLightStatusBars
         val navigation=controller?.isAppearanceLightNavigationBars

@@ -152,4 +152,18 @@ class AceUiContractTest {
         assertFalse(canMakePrivacyCopies(true,listOf(jpeg)))
         assertFalse(canMakePrivacyCopies(true,listOf(small.copy(bytes=64L*1024*1024+1))))
     }
+    @Test fun longPressSuppressesOnlyTheMatchingReleaseTap(){
+        val guard=LongPressTapGuard()
+        guard.begin("a")
+        assertFalse(guard.allowTap("a",100))
+        assertTrue(guard.allowTap("b",100))
+        guard.finish(100)
+        assertFalse(guard.allowTap("a",101))
+        assertTrue(guard.allowTap("a",261))
+    }
+    @Test fun requestedPrivacyNeverSilentlyFallsBackToOriginal(){
+        assertFalse(sharePrivacyCanSubmit(true,false))
+        assertTrue(sharePrivacyCanSubmit(true,true))
+        assertTrue(sharePrivacyCanSubmit(false,false))
+    }
 }

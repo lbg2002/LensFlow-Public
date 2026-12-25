@@ -215,7 +215,7 @@ private suspend fun tile(ctx:Context,uri:String,h:Header,v:ViewMap,s:IntSize):Ti
             if(!camera&&p.members.any{it.availability==MediaAvailability.NEEDS_PERMISSION})Act("恢复文件读取授权",onRepair,modifier=Modifier.align(Alignment.Center).padding(top=96.dp))
             if(shown||alwaysShow||p.isVideo){
                 Glass(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(8.dp),18){Row(verticalAlignment=Alignment.CenterVertically){
-                    IconAct("back","返回",back);Column(Modifier.weight(1f)){Text(dateTitle(p.date),color=I.fg,fontSize=16.sp,fontWeight=androidx.compose.ui.text.font.FontWeight.SemiBold,maxLines=1);Text((index+1).toString()+" / "+count+"  ·  "+p.previewLabel,color=I.sub,fontSize=12.sp,maxLines=1)};IconAct("info","文件信息",info)
+                    IconAct("back","返回",back);Column(Modifier.weight(1f)){Text(dateTitle(p.date).takeIf{it!="日期未知"}?:p.name,color=I.fg,fontSize=16.sp,fontWeight=androidx.compose.ui.text.font.FontWeight.SemiBold,maxLines=1);Text((index+1).toString()+" / "+count+"  ·  "+p.previewLabel,color=I.sub,fontSize=12.sp,maxLines=1)};IconAct("info","文件信息",info)
                 }}
                 Column(Modifier.align(Alignment.BottomCenter).widthIn(max=530.dp).fillMaxWidth().padding(12.dp),horizontalAlignment=Alignment.CenterHorizontally){
                     if(canDetail)Act("读取高清 JPEG",{action(ViewerAction.DETAIL)},modifier=Modifier.padding(bottom=6.dp))

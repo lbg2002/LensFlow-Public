@@ -13,6 +13,8 @@ import androidx.compose.ui.res.stringResource
 import dev.lensflow.app.BuildConfig
 import dev.lensflow.app.R
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 
@@ -21,7 +23,7 @@ import androidx.compose.ui.unit.*
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start=18.dp,end=18.dp,top=18.dp,bottom=bottom+12.dp)){
         Heading("设置");Spacer(Modifier.height(18.dp))
         Group("导入与传输",listOf(
-            Triple("保存位置",m.settings.destination){open(Sheet.DESTINATION)},
+            Triple("保存位置",destinationSummary(m.settings.destination)){open(Sheet.DESTINATION)},
             Triple("传输记录",if(m.transfers.any{it.canCancel})"进行中" else if(m.transfers.any{it.canReconcile})"需核对" else "${m.transfers.size} 项"){open(Sheet.TASKS)},
             Triple("素材来源",if(m.cameraFamily==CameraFamily.INSTA_ACE_PRO)m.aceFolderLabel?:m.aceSourceStatus() else m.connection.status){open(Sheet.CONNECTION)}
         ))
@@ -86,6 +88,7 @@ private fun glassLabel(t:GlassChoice)=if(t==GlassChoice.SAVER)"降低透明度" 
     var confirmAceWifi by remember(sheet,m.cameraFamily) { mutableStateOf(false) }
     val st=rememberModalBottomSheetState(skipPartiallyExpanded=true)
     ModalBottomSheet(onDismissRequest=dismiss,sheetState=st,containerColor=I.panel,contentColor=I.fg){
+        FollowThemeSystemBars(I.dark||photo!=null)
         Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(start=20.dp,end=20.dp,bottom=26.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
             Row(verticalAlignment=Alignment.CenterVertically){Column(Modifier.weight(1f)){Heading(title)};IconAct("close","关闭",dismiss)}
             when(sheet){
@@ -272,10 +275,10 @@ private fun glassLabel(t:GlassChoice)=if(t==GlassChoice.SAVER)"降低透明度" 
     if(submitted && m.deleteReview==null)LaunchedEffect(Unit){submittedClose()}
     Text("${chosen.size} 个文件 · "+sizeSummary(chosen),fontSize=16.sp,color=I.fg,fontWeight=FontWeight.Medium)
     if(sheet==Sheet.MEMBERS){
-        val scopes=listOf("全部原件" to members)+listOf(Format.JPEG to "仅 JPEG",Format.RAW to "仅 RAW",Format.VIDEO to "仅视频").mapNotNull{(fmt,label)->members.filter{it.format==fmt}.takeIf{it.isNotEmpty()}?.let{label to it}}
-        scopes.forEach{(label,files)->
+        val scopes=(listOf("全部原件" to members)+listOf(Format.JPEG to "仅 JPEG",Format.RAW to "仅 RAW",Format.VIDEO to "仅视频").mapNotNull{(fmt,label)->members.filter{it.format==fmt}.takeIf{it.isNotEmpty()}?.let{label to it}}).distinctBy{it.second.map{m->m.id}.toSet()}
+        if(scopes.size>1)scopes.forEach{(label,files)->
             val exact=files.map{it.id}.toSet();val active=selected==exact
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(if(active)I.accent.copy(alpha=.18f)else I.bg).clickable(role=Role.RadioButton){selected=exact}.padding(horizontal=14.dp).heightIn(min=52.dp),verticalAlignment=Alignment.CenterVertically){
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(if(active)I.accent.copy(alpha=.18f)else I.bg) .semantics{this.selected=active}.clickable(role=Role.RadioButton){selected=exact}.padding(horizontal=14.dp).heightIn(min=52.dp),verticalAlignment=Alignment.CenterVertically){
                 Text(label,Modifier.weight(1f),color=I.fg,fontSize=16.sp,fontWeight=if(active)FontWeight.SemiBold else FontWeight.Normal)
                 Text(sizeSummary(files),color=I.sub,fontSize=13.sp)
                 if(active){Spacer(Modifier.width(8.dp));Text("✓",color=I.accent,fontSize=18.sp)}
@@ -302,7 +305,7 @@ private fun glassLabel(t:GlassChoice)=if(t==GlassChoice.SAVER)"降低透明度" 
     when(sheet){
         Sheet.MEMBERS->{
             HorizontalDivider()
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Body("保存到");Spacer(Modifier.weight(1f));Text(m.settings.destination,color=I.fg,fontWeight=FontWeight.Medium)}
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Body("保存到");Spacer(Modifier.weight(1f));Text(destinationSummary(m.settings.destination),color=I.fg,fontWeight=FontWeight.Medium)}
             Body("保存期间请保持光影流在前台。")
             if(chosen.size>MAX_SAVE_FILES)Body("一次最多保存 $MAX_SAVE_FILES 个文件，请减少选择或分批。")
             if(chosen.any{!it.readable})Body("部分原件暂不可读，请核对授权或文件状态。")
@@ -339,13 +342,13 @@ private fun glassLabel(t:GlassChoice)=if(t==GlassChoice.SAVER)"降低透明度" 
             }}
             if(prompt.isNotBlank()) Act("复制提示词",{clipboard.setText(androidx.compose.ui.text.AnnotatedString(prompt))})
             }
-            if(m.jpegPrivacyReady && chosen.isNotEmpty() && chosen.all{it.format==Format.JPEG}){
-                Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable(enabled=privacyEligible,role=Role.Checkbox){privacyCopy=!privacyCopy},verticalAlignment=Alignment.CenterVertically){
-                    Checkbox(checked=privacyCopy&&privacyEligible,onCheckedChange=null,enabled=privacyEligible)
-                    Spacer(Modifier.width(8.dp));Column(Modifier.weight(1f)){Text("清理 JPEG 元数据副本",color=I.fg,fontSize=15.sp);Body(if(privacyEligible)"移除 EXIF 定位、XMP/IPTC，不改原片。画面及保留色彩配置仍可能含线索；失败不发送。" else "每个 JPEG 必须可读取、大小已知且不超过 64 MB。")}
+            if(privacyCopy||(m.jpegPrivacyReady && chosen.isNotEmpty() && chosen.all{it.format==Format.JPEG})){
+                Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable(enabled=privacyEligible||privacyCopy,role=Role.Checkbox){privacyCopy=!privacyCopy},verticalAlignment=Alignment.CenterVertically){
+                    Checkbox(checked=privacyCopy,onCheckedChange=null,enabled=privacyEligible||privacyCopy)
+                    Spacer(Modifier.width(8.dp));Column(Modifier.weight(1f)){Text("清理 JPEG 元数据副本",color=I.fg,fontSize=15.sp);Body(if(privacyEligible)"移除 EXIF 定位、XMP/IPTC，不改原片。画面及保留色彩配置仍可能含线索；失败不发送。" else if(privacyCopy)"资格已变化，请重新选择或取消清理。不会改发原图。" else "每个 JPEG 必须可读取、大小已知且不超过 64 MB。")}
                 }
             }
-            Act("准备并分享 "+chosen.size+" 个文件",{send(LensAction.Share(src,chosen.map{it.id},target,prompt.trim().takeIf{it.isNotEmpty()},stripExifGps=privacyCopy&&privacyEligible));dismiss()},canPrepareShare&&allowedTarget&& !m.shareNeedsLocalOriginal(src,chosen),primary=true,modifier=Modifier.fillMaxWidth())
+            Act("准备并分享 "+chosen.size+" 个文件",{send(LensAction.Share(src,chosen.map{it.id},target,prompt.trim().takeIf{it.isNotEmpty()},stripExifGps=privacyCopy));dismiss()},canPrepareShare&&allowedTarget&&sharePrivacyCanSubmit(privacyCopy,privacyEligible)&& !m.shareNeedsLocalOriginal(src,chosen),primary=true,modifier=Modifier.fillMaxWidth())
             }
         }
         Sheet.DELETE->if(review==null){

@@ -225,6 +225,7 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
         else if(compare)send(LensAction.VisibleCameraPreviews(selected.toList().take(2)))
     }
     LaunchedEffect(searchOpen){if(searchOpen){searchFocus.requestFocus();keyboard?.show()}}
+    LaunchedEffect(m.lastSavedBatch?.batchId){m.lastSavedBatch?.takeIf{it.openOnArrival&&it.batchId!=seenBatch}?.let{showBatch(it)}}
     LaunchedEffect(hint?:m.status){val message=hint?:m.status;if(message!=null&&(message.startsWith("已交给")||message.startsWith("已打开")||message.startsWith("已保存"))){delay(4500);hint=null;send(LensAction.ClearStatus)}}
     Box(Modifier.fillMaxSize().background(if(focus!=null||compare)Color(0xff101117) else I.bg).statusBarsPadding().navigationBarsPadding()){
         when {
@@ -253,9 +254,9 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
                                             if(family!=m.cameraFamily){if(m.switchNeedsConfirmation())pendingDevice=family else switchDevice(family)}
                                         })}
                                     }
-                                } else if(activeBatch!=null)Text("本次保存 · "+activeBatch!!.successCount,color=I.fg,fontWeight=FontWeight.SemiBold,fontSize=24.sp,maxLines=1) else Text("本地",color=I.fg,fontWeight=FontWeight.SemiBold,fontSize=if(compactHeader)20.sp else 30.sp)
+                                } else if(activeBatch!=null)Text((if(activeBatch!!.isDerivative)"本次导入结果 · " else "本次保存 · ")+activeBatch!!.successCount,color=I.fg,fontWeight=FontWeight.SemiBold,fontSize=24.sp,maxLines=1) else Text("本地",color=I.fg,fontWeight=FontWeight.SemiBold,fontSize=if(compactHeader)20.sp else 30.sp)
                             }
-                            if(tab==Tab.CAMERA)Chip(if(m.cameraFamily==CameraFamily.INSTA_ACE_PRO)m.aceSourceStatus() else if(m.connection.demo)"演示相机" else m.connection.status,m.sourceReadable()){sheet=Sheet.CONNECTION}
+                            if(tab==Tab.CAMERA)Chip(if(m.aceFolderLabel!=null)"只读" else if(m.cameraFamily==CameraFamily.INSTA_ACE_PRO)m.aceSourceStatus() else if(m.connection.demo)"演示相机" else m.connection.status,m.sourceReadable()){sheet=Sheet.CONNECTION}
                             else if(activeBatch!=null)IconAct("close","关闭本批",{closeBatch()}) else IconAct("plus","导入素材",{send(LensAction.ImportLocal)})
                             if(photos.isNotEmpty())IconAct("search","查找素材",{beginSearch()})
                             if(list.isNotEmpty())Chip("选择",false){selecting=true}
@@ -312,7 +313,7 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
                     Glass(Modifier.padding(bottom=5.dp),20){Chip(j.status+" · "+transferProgress(j),false){sheet=Sheet.TASKS}}
                 }
                 m.lastSavedBatch?.takeIf{it.batchId!=seenBatch && it.successCount>0}?.let{batch->
-                    if(tab!=Tab.SETTINGS)Glass(Modifier.padding(bottom=5.dp).fillMaxWidth(),22){Row(Modifier.clickable{showBatch(batch)}.padding(horizontal=14.dp).heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){Text("已保存 ${batch.successCount} 个原件",Modifier.weight(1f),color=I.safe,fontWeight=FontWeight.Medium);Text("查看本批 ›",color=I.accent,fontSize=14.sp)}}
+                    if(tab!=Tab.SETTINGS)Glass(Modifier.padding(bottom=5.dp).fillMaxWidth(),22){Row(Modifier.clickable{showBatch(batch)}.padding(horizontal=14.dp).heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){Text((if(batch.isDerivative)"已导入 " else "已保存 ")+batch.successCount+" 个文件",Modifier.weight(1f),color=I.safe,fontWeight=FontWeight.Medium);Text("查看本批 ›",color=I.accent,fontSize=14.sp)}}
                 }
                 Glass(radius=32){
                     Row(Modifier.fillMaxWidth().padding(horizontal=6.dp,vertical=5.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(2.dp)){
@@ -398,18 +399,19 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
         val cols=effectiveGridColumns(n,maxWidth.value,LocalDensity.current.fontScale)
         LaunchedEffect(cols){anchor?.let{(i,off)->if(grid.layoutInfo.totalItemsCount>0)grid.scrollToItem(i.coerceAtMost(grid.layoutInfo.totalItemsCount-1),off.coerceAtLeast(0));anchor=null}}
         var edgeJob by remember{mutableStateOf<Job?>(null)}
+        val tapGuard=remember(grid){LongPressTapGuard()}
         val drag=Modifier.pointerInput(grid){
             val seen=mutableSetOf<String>();var wanted=true;var point=Offset.Zero
             fun visit(p:Offset){point=p;at(p)?.let{id->if(seen.add(id))changeRange(setOf(id),wanted)}}
             fun start(p:Offset){
-                seen.clear();at(p)?.let{id->wanted=id !in liveSelected};visit(p)
+                seen.clear();tapGuard.begin(at(p));at(p)?.let{id->wanted=id !in liveSelected};visit(p)
                 edgeJob?.cancel()
                 edgeJob=scope.launch {while(true){delay(32);val info=grid.layoutInfo;val zone=44.dp.toPx();val y=point.y
                     val delta=when{y<zone->-14.dp.toPx();y>info.viewportSize.height-zone->14.dp.toPx();else->0f}
                     if(delta!=0f){grid.scrollBy(delta);visit(point)}
                 }}
             }
-            fun end(){edgeJob?.cancel();edgeJob=null}
+            fun end(){edgeJob?.cancel();edgeJob=null;tapGuard.finish(android.os.SystemClock.elapsedRealtime())}
             try{detectDragGesturesAfterLongPress(onDragStart={p->start(p)},onDragEnd={end()},onDragCancel={end()},onDrag={ev,_->visit(ev.position);ev.consume()})}finally{end()}
         }.then(if(selecting)Modifier.pointerInput(grid){
             val seen=mutableSetOf<String>();var wanted=true;var point=Offset.Zero
@@ -451,7 +453,7 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
                     val chosen=p.id in selected
                     val pair=p.members.map{it.format}.toSet().containsAll(listOf(Format.RAW,Format.JPEG))
                     val badge=if(pair)"RAW + J" else if(p.isVideo)p.videoBadge() else if(p.members.firstOrNull()?.format==Format.JPEG)"" else p.members.firstOrNull()?.format?.name?:""
-                    Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(3.dp)).clickable(onClick={click(p)}).semantics{this.selected=chosen;contentDescription=p.name+" · "+p.members.size+" 个原件"+(if(badge.isNotBlank())" · "+badge else "")+(if(demo)" · 演示" else "");customActions=listOf(CustomAccessibilityAction(if(chosen)"取消选择" else "选择素材"){long(p);true},CustomAccessibilityAction("增大缩略图"){change((cols-1).coerceAtLeast(2));true},CustomAccessibilityAction("缩小缩略图"){change((cols+1).coerceAtMost(6));true})}){
+                    Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(3.dp)).clickable(onClick={if(tapGuard.allowTap(p.id,android.os.SystemClock.elapsedRealtime()))click(p)}).semantics{this.selected=chosen;contentDescription=p.name+" · "+p.members.size+" 个原件"+(if(badge.isNotBlank())" · "+badge else "")+(if(demo)" · 演示" else "");customActions=listOf(CustomAccessibilityAction(if(chosen)"取消选择" else "选择素材"){long(p);true},CustomAccessibilityAction("增大缩略图"){change((cols-1).coerceAtLeast(2));true},CustomAccessibilityAction("缩小缩略图"){change((cols+1).coerceAtMost(6));true})}){
                         GalleryCover(p.copy(previewUri=previewMap[p.id]?:p.previewUri),rev,Modifier.fillMaxSize())
                         if(chosen)Box(Modifier.fillMaxSize().border(2.dp,I.accent,RoundedCornerShape(3.dp)))
                         if(selecting)Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(24.dp).clip(RoundedCornerShape(50)).background(if(chosen)I.accent else Color.Black.copy(alpha=.56f)).border(1.dp,Color.White.copy(alpha=.8f),RoundedCornerShape(50)),contentAlignment=Alignment.Center){if(chosen)Text("✓",color=I.onAccent,fontWeight=FontWeight.Bold,fontSize=16.sp)}
