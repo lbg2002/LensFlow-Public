@@ -637,10 +637,32 @@ internal class LensController(private val act:MainActivity,private val pick:()->
             ui{if(ticket==shareTargetEpoch.get())state=state.copy(shareApps=targets.map{ShareApp(it.packageName,it.label)},shareTargetKey=key,shareTargetLoading=false)}
         }
     }
+    private var repairOnly=false
+    private fun manageHistoricalDirectories(){
+        if(cancellation.isNotEmpty())return say("请先完成当前传输")
+        val current=tree()
+        val old=runCatching{app.contentResolver.persistedUriPermissions.filter{perm->
+            perm.uri.authority=="com.android.externalstorage.documents"&&perm.uri!=current&&perm.isReadPermission
+        }}.getOrDefault(emptyList())
+        if(old.isEmpty())return say("没有需要管理的历史保存目录授权")
+        val labels=old.map{perm->runCatching{android.provider.DocumentsContract.getTreeDocumentId(perm.uri).substringAfterLast('/')}.getOrDefault("历史目录")}
+        AlertDialog.Builder(act).setTitle("历史目录授权").setItems(labels.toTypedArray()){_,n->
+            val entry=old[n]
+            AlertDialog.Builder(act).setTitle("解除旧目录访问？").setMessage("文件不会移动或删除；已保存的记录仍可见，但可能需要重新授予读取权限。当前新文件保存位置不变。")
+                .setNegativeButton("保留",null).setPositiveButton("解除授权"){_,_->
+                    if(cancellation.isNotEmpty()||tree()==entry.uri)return@setPositiveButton say("当前目录或任务已变化，未解除权限")
+                    runCatching{val flags=(if(entry.isReadPermission)Intent.FLAG_GRANT_READ_URI_PERMISSION else 0) or (if(entry.isWritePermission)Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0);app.contentResolver.releasePersistableUriPermission(entry.uri,flags)}
+                        .onSuccess{reloadLocal();say("已解除旧目录授权，未删除文件")}
+                        .onFailure{say("无法解除授权，文件未修改")}
+                }.show()
+        }.setNegativeButton("关闭",null).show()
+    }
     fun chooseTree(uri:Uri){
+        val repair=repairOnly;repairOnly=false
         if(cancellation.isNotEmpty())return say("请先完成当前传输，再修改新文件保存位置")
         if(uri.authority!="com.android.externalstorage.documents"){say("仅支持系统本机存储目录，避免将照片交给云端提供方");return}
-        try{app.contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        try{app.contentResolver.takePersistableUriPermission(uri,if(repair)Intent.FLAG_GRANT_READ_URI_PERMISSION else Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            if(repair){reloadLocal();say("已重新授予读取权限，新文件保存位置不变");return}
             prefs.edit().putString("tree",uri.toString()).apply() // Preserve historical access; never release grants during an active or past publication.
             state=state.copy(settings=settings());say("新文件将保存到所选目录；旧文件与已授权的历史位置均保留");reloadLocal()
         }catch(_:SecurityException){say("所选目录不能持续读写，请重新选择")}
@@ -912,7 +934,9 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         is LensAction.PresetList->{val v=e.values.map{it.trim().take(2000)}.filter{it.isNotEmpty()}.distinct().take(50);prefs.edit().putString("presets",JSONArray(v).toString()).putString("preset",e.default.takeIf{it in v}?:"").apply()}
         is LensAction.SetTargetPrompt->{if(e.packageName.length<=255 && e.packageName.isNotBlank()){val m=appPrompts().toMutableMap();if(e.prompt.isNullOrBlank())m.remove(e.packageName)else m[e.packageName]=e.prompt.take(2000);prefs.edit().putString("appPrompts",org.json.JSONObject(m.toMap()).toString()).apply();state=state.copy(settings=settings())}}
         is LensAction.SetDefaultTarget->prefs.edit().putString("app",e.id).apply()
-        LensAction.ChooseDirectory->treePicker()
+        LensAction.ChooseDirectory->{repairOnly=false;treePicker()}
+        LensAction.RepairDirectoryAccess->{if(cancellation.isNotEmpty())say("请先完成当前传输")else{repairOnly=true;treePicker()}}
+        LensAction.ManageHistoricalDirectories->manageHistoricalDirectories()
         LensAction.ClearCache->work{cacheEpoch.incrementAndGet();val hd=File(app.cacheDir,"lens-detail");hd.listFiles()?.filter{it.isFile&&it.canonicalFile.parentFile==hd.canonicalFile}?.forEach{it.delete()};previewFiles.clear();AndroidShare(app).cleanExpired(false);ui{cached.clear();stopPreviewRequests(true);state=state.copy(cameraPreviews=emptyMap(),camera=state.camera.map{p->p.copy(previewUri=p.detailUri?.takeUnless{it.startsWith("file:")},detailUri=p.detailUri?.takeUnless{it.startsWith("file:")})},cacheStatus="已清理缩略图；公开原图和有效分享不变");say("缓存已清理");pumpPreviews()}}
         LensAction.CheckUpdate->checkRelease()
         LensAction.AcePrivacy->showAcePrivacy()
