@@ -144,4 +144,12 @@ class AceUiContractTest {
         assertEquals(.45f,focalCenter(.4f,40f,200f,100f),.001f)
         assertEquals(.25f,focalCenter(0f,10f,200f,100f),.001f)
     }
+    @Test fun privacyCopyDoesNotOfferUnsupportedFormatsOrUnknownSizes(){
+        val small=jpeg.copy(bytes=1024L)
+        assertTrue(canMakePrivacyCopies(true,listOf(small)))
+        assertFalse(canMakePrivacyCopies(false,listOf(small)))
+        assertFalse(canMakePrivacyCopies(true,listOf(small,raw)))
+        assertFalse(canMakePrivacyCopies(true,listOf(jpeg)))
+        assertFalse(canMakePrivacyCopies(true,listOf(small.copy(bytes=64L*1024*1024+1))))
+    }
 }

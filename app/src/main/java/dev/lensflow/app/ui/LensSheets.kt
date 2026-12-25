@@ -259,6 +259,8 @@ private fun glassLabel(t:GlassChoice)=if(t==GlassChoice.SAVER)"降低透明度" 
     LaunchedEffect(ids){selected=selected.intersect(ids);page=0}
     val chosenIds=chosen.map{it.id}
     val targetKey=shareTargetKey(src,chosenIds)
+    var privacyCopy by remember(targetKey){mutableStateOf(false)}
+    val privacyEligible=canMakePrivacyCopies(m.jpegPrivacyReady,chosen)
     val matchingTargets=m.shareTargetKey==targetKey&&!m.shareTargetLoading
     val canPrepareShare=chosen.size in 1..MAX_SHARE_FILES&&chosen.all{it.readable}
     LaunchedEffect(sheet,targetKey,canPrepareShare){if(sheet==Sheet.SHARE&&canPrepareShare&&!m.shareNeedsLocalOriginal(src,chosen))send(LensAction.QueryShareTargets(src,chosenIds))}
@@ -333,7 +335,13 @@ private fun glassLabel(t:GlassChoice)=if(t==GlassChoice.SAVER)"降低透明度" 
             }}
             if(prompt.isNotBlank()) Act("复制提示词",{clipboard.setText(androidx.compose.ui.text.AnnotatedString(prompt))})
             }
-            Act("准备并分享 "+chosen.size+" 个文件",{send(LensAction.Share(src,chosen.map{it.id},target,prompt.trim().takeIf{it.isNotEmpty()}));dismiss()},canPrepareShare&&allowedTarget&& !m.shareNeedsLocalOriginal(src,chosen),primary=true,modifier=Modifier.fillMaxWidth())
+            if(m.jpegPrivacyReady && chosen.isNotEmpty() && chosen.all{it.format==Format.JPEG}){
+                Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable(enabled=privacyEligible,role=Role.Checkbox){privacyCopy=!privacyCopy},verticalAlignment=Alignment.CenterVertically){
+                    Checkbox(checked=privacyCopy&&privacyEligible,onCheckedChange=null,enabled=privacyEligible)
+                    Spacer(Modifier.width(8.dp));Column(Modifier.weight(1f)){Text("清理 JPEG 元数据副本",color=I.fg,fontSize=15.sp);Body(if(privacyEligible)"移除 EXIF 定位、XMP/IPTC，不改原片。画面及保留色彩配置仍可能含线索；失败不发送。" else "每个 JPEG 必须可读取、大小已知且不超过 64 MB。")}
+                }
+            }
+            Act("准备并分享 "+chosen.size+" 个文件",{send(LensAction.Share(src,chosen.map{it.id},target,prompt.trim().takeIf{it.isNotEmpty()},stripExifGps=privacyCopy&&privacyEligible));dismiss()},canPrepareShare&&allowedTarget&& !m.shareNeedsLocalOriginal(src,chosen),primary=true,modifier=Modifier.fillMaxWidth())
             }
         }
         Sheet.DELETE->if(review==null){

@@ -49,7 +49,7 @@ data class LensScreenState(
     val shareApps:List<ShareApp> = emptyList(), val status:String? = null,
     val cameraRevision:Long = 0, val localRevision:Long = 0, val cacheStatus:String? = null, val localLoading:Boolean = false, val demoAvailable:Boolean = false,
     val cameraFamily:CameraFamily = CameraFamily.CANON_R50, val aceHasMore:Boolean = false, val aceFolderLabel:String? = null, val playback:LensPlayback? = null, val aceSdkAvailable:Boolean = false,
-    val cameraEpoch:Long=0L,val lastSavedBatch:LensSavedBatch?=null,val shareTargetLoading:Boolean=false,val shareTargetKey:String?=null,val cameraPreviews:Map<String,String> = emptyMap()
+    val cameraEpoch:Long=0L,val lastSavedBatch:LensSavedBatch?=null,val shareTargetLoading:Boolean=false,val shareTargetKey:String?=null,val cameraPreviews:Map<String,String> = emptyMap(),val jpegPrivacyReady:Boolean=false
 )
 sealed interface LensAction {
     data class ChooseCamera(val family:CameraFamily):LensAction
@@ -77,7 +77,7 @@ sealed interface LensAction {
     data class Favorite(val source:Source,val photoIds:List<String>,val value:Boolean):LensAction
     data class Download(val memberIds:List<String>):LensAction
     data class QueryShareTargets(val source:Source,val memberIds:List<String>):LensAction
-    data class Share(val source:Source,val memberIds:List<String>,val appId:String?,val prompt:String?):LensAction
+    data class Share(val source:Source,val memberIds:List<String>,val appId:String?,val prompt:String?,val stripExifGps:Boolean=false):LensAction
     data class ReviewDelete(val source:Source,val memberIds:List<String>,val revision:Long):LensAction
     data class ConfirmDelete(val token:String):LensAction
     object DismissDelete:LensAction
@@ -271,3 +271,6 @@ internal fun availabilityLabel(members:List<LensMember>):String?=when{
     else->"暂不可读"
 }
 internal enum class ViewerAction{DETAIL,DOWNLOAD,SHARE,DELETE,FAVORITE,COMPARE,PLAY,PROXY}
+
+internal fun canMakePrivacyCopies(ready:Boolean,items:List<LensMember>):Boolean =
+    ready&&items.isNotEmpty()&&items.all{it.readable&&it.format==Format.JPEG&&it.bytes!=null&&it.bytes in 1..(64L*1024*1024)}
