@@ -1,0 +1,7 @@
+label,n,writes,rounds,median_wall_ms,p95_wall_ms,median_cpu_ms,directory_scans,files_examined
+0.3.2-non-ace-trim,1000,36,7,80.722,82.729,80.699,36,36000
+preview-cache,1000,36,7,21.090,21.825,21.094,1,1072
+0.3.2-non-ace-trim,3600,36,7,304.041,305.646,303.944,36,129600
+preview-cache,3600,36,7,59.624,64.922,59.624,1,3672
+0.3.2-non-ace-trim,10000,36,7,857.553,873.938,856.834,36,360000
+preview-cache,10000,36,7,162.173,169.545,162.163,1,10072

@@ -1,0 +1,4 @@
+label,n,rounds,median_wall_ms,p95_wall_ms,median_cpu_ms,processed_physical_rows,final_shots,modeled_warm_return_provider_queries
+0.3.2-full-page,1000,7,16.919,26.888,16.565,14608,604,1000
+0.3.2-full-page,3600,7,183.400,270.628,178.389,181800,2178,3600
+0.3.2-full-page,10000,7,1026.472,1181.522,993.951,1396108,6053,10000
