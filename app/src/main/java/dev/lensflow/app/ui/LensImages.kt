@@ -36,18 +36,9 @@ import kotlin.math.*
 
 /** Internal decode only. This helper never produces URI grants or intents. */
 internal object LensInputs{
-    private val thumb=Regex("[0-9a-f]{64}\\.thumb")
-    private val detail=Regex("[0-9a-f]{64}\\.jpg")
     private fun allowed(ctx:Context,u:Uri):File?{
         if(u.scheme!=ContentResolver.SCHEME_FILE || !u.authority.isNullOrEmpty() || u.query!=null || u.fragment!=null)return null
-        val file=File(u.path?:return null)
-        if(file!=file.canonicalFile || !file.isFile)return null
-        val limit=when {
-            file.parentFile==File(ctx.cacheDir,"lens-thumbs") && thumb.matches(file.name)->8L shl 20
-            file.parentFile==File(ctx.cacheDir,"lens-detail") && detail.matches(file.name)->128L shl 20
-            else->return null
-        }
-        return file.takeIf{it.length() in 1L..limit}
+        return PrivatePreviewFiles.resolve(ctx.cacheDir,File(u.path?:return null))
     }
     fun decodeSource(ctx:Context,u:Uri):ImageDecoder.Source?=if(u.scheme==ContentResolver.SCHEME_CONTENT) ImageDecoder.createSource(ctx.contentResolver,u) else allowed(ctx,u)?.let{ImageDecoder.createSource(it)}
     fun stream(ctx:Context,u:Uri):InputStream?=if(u.scheme==ContentResolver.SCHEME_CONTENT) ctx.contentResolver.openInputStream(u) else allowed(ctx,u)?.inputStream()
