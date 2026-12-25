@@ -35,9 +35,10 @@ private fun supportedRelative(path:String):Boolean {
     return p.split('/').all { segment -> segment.isNotEmpty() && segment!="." && segment!=".." &&
         segment.length<=255 && segment.all { it in 'a'..'z'||it in 'A'..'Z'||it in '0'..'9'||it in " _-." } }
 }
-class AceWirelessReadPort(private val link:AuthorizedAceWifi):SourcePort,Closeable {
+class AceWirelessReadPort(private val link:AuthorizedAceWifi):VerifiedOriginalSource,Closeable {
     val epoch=Epoch("ace-pro-wifi",UUID.randomUUID().toString(),UUID.randomUUID().toString())
-    private data class Entry(val meta:WirelessObject,val asset:Asset)
+    private data class Entry(val meta:WirelessObject,val asset:Asset,
+        val observed:AtomicReference<WirelessObject?> = AtomicReference(null))
     private val known=ConcurrentHashMap<String,Entry>()
     private val closed=AtomicBoolean();private val transfer=AtomicReference<AtomicBoolean?>()
     private val reading=AtomicReference<InputStream?>()
@@ -70,22 +71,42 @@ class AceWirelessReadPort(private val link:AuthorizedAceWifi):SourcePort,Closeab
         return AceWirelessPage(assets,!done,done && page.total>ceiling)
     }
     private fun entry(r:Ref)=known[r.locator]?.takeIf{it.asset.ref==r}
+    private fun current(e:Entry):WirelessObject? {
+        active()
+        val m=link.lookup(e.meta.relativePath)?:return null
+        if(m.relativePath!=e.meta.relativePath || m.bytes?.let{it<=0}==true ||
+            (e.meta.bytes!=null && m.bytes!=e.meta.bytes) ||
+            (e.meta.lastModifiedMs!=null && m.lastModifiedMs!=e.meta.lastModifiedMs))return null
+        val prior=e.observed.get()
+        if(prior!=null && prior!=m)return null
+        if(prior==null && !e.observed.compareAndSet(null,m) && e.observed.get()!=m)return null
+        active();return m
+    }
     override fun stat(ref:Ref):Asset? {
         active();val e=entry(ref)?:return null
-        return if(link.lookup(e.meta.relativePath)==e.meta) e.asset else null
+        return current(e)?.let{e.asset}
     }
+    /** On-demand metadata for the selected visible original; never reported as capture date or digest. */
+    fun inspectOriginal(ref:Ref):WirelessObject?=entry(ref)?.let{current(it)}
     override fun copyOriginal(ref:Ref,out:OutputStream):ReadReceipt {
+        val e=entry(ref)?:throw SourceChangedException("Not a selected original")
+        return copyVerifiedOriginal(e.asset,out)
+    }
+    override fun copyVerifiedOriginal(selected:Asset,out:OutputStream):ReadReceipt {
         val token=AtomicBoolean()
         if(!transfer.compareAndSet(null,token))throw IOException("Another transfer is active")
         try {
-            val e=entry(ref)?:throw FileNotFoundException("Not a selected original")
-            if(stat(ref)==null)throw IOException("Original changed")
+            val e=entry(selected.ref)?.takeIf{it.asset==selected}?:throw SourceChangedException("Selected original changed")
+            val before=current(e)?:throw SourceChangedException("Original changed")
+            val expected=before.bytes?:throw IOException("Original size not independently observed")
             fun openCheck(){if(invalid.get()||closed.get()||token.get()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Transfer cancelled")}
             openCheck()
             val n=link.openOriginal(e.meta.relativePath).use { input ->
-                reading.set(input);try{copyBounded(input,out,e.meta.bytes,::openCheck)}finally{reading.compareAndSet(input,null)}
+                reading.set(input);try{copyBounded(input,out,expected,::openCheck)}finally{reading.compareAndSet(input,null)}
             }
-            openCheck();if(stat(ref)==null)throw IOException("Original changed during transfer");openCheck()
+            openCheck()
+            if(current(e)!=before)throw SourceChangedException("Original changed during transfer")
+            openCheck()
             return ReadReceipt(n,true)
         } finally {transfer.compareAndSet(token,null)}
     }

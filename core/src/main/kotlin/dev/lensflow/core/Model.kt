@@ -40,6 +40,15 @@ interface SourcePort {
     fun copyOriginal(ref:Ref,out:OutputStream):ReadReceipt
 }
 
+/** A transport may own the immediate pre/post original verification. Only implementations
+ * explicitly satisfying this contract avoid duplicate TransferEngine lookups.
+ * The immutable selected asset must match this connection's issued asset, not merely a path.
+ * Implementations validate pre/post source metadata and complete original receipt. */
+interface VerifiedOriginalSource : SourcePort {
+    fun copyVerifiedOriginal(selected:Asset,out:OutputStream):ReadReceipt
+}
+class SourceChangedException(message:String):java.io.IOException(message)
+
 private data class Directory(val epoch:Epoch,val storage:String,val folder:String)
 private fun stem(a:Asset) = a.name.substringBeforeLast('.', a.name).lowercase(Locale.ROOT)
 

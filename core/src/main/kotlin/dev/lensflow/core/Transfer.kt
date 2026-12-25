@@ -45,7 +45,7 @@ object TransferEngine {
             checkCancelled()
             // A successful photo original cannot be empty, even if transport EOF is clean.
             if (asset.bytes==0L) throw Abort(TransferFailure.INVALID_SIZE)
-            if (!sameVersion(asset,source.stat(asset.ref))) throw Abort(TransferFailure.SOURCE_CHANGED)
+            if (source !is VerifiedOriginalSource && !sameVersion(asset,source.stat(asset.ref))) throw Abort(TransferFailure.SOURCE_CHANGED)
             if (asset.bytes!=null && asset.bytes>quotaBytes) throw Abort(TransferFailure.LIMIT)
             val md=MessageDigest.getInstance("SHA-256")
             var count=0L
@@ -60,13 +60,13 @@ object TransferEngine {
                         out.write(b,off,len);md.update(b,off,len);count+=len;onBytes(count)
                     }
                 }
-                source.copyOriginal(asset.ref,sink)
+                if(source is VerifiedOriginalSource)source.copyVerifiedOriginal(asset,sink) else source.copyOriginal(asset.ref,sink)
             }
             checkCancelled()
             if (count==0L) throw Abort(TransferFailure.INVALID_SIZE)
             if (!receipt.complete || receipt.bytes!=count || (asset.bytes!=null && count!=asset.bytes))
                 throw Abort(TransferFailure.SHORT_OR_INCOMPLETE)
-            if (!sameVersion(asset,source.stat(asset.ref))) throw Abort(TransferFailure.SOURCE_CHANGED)
+            if (source !is VerifiedOriginalSource && !sameVersion(asset,source.stat(asset.ref))) throw Abort(TransferFailure.SOURCE_CHANGED)
             val hash=md.digest().hex()
             if(asset.sourceSha256!=null && !hash.equals(asset.sourceSha256,true))throw Abort(TransferFailure.SOURCE_DIGEST_MISMATCH)
             val check=MessageDigest.getInstance("SHA-256");var read=0L
@@ -87,7 +87,7 @@ object TransferEngine {
         } catch(e:Exception){
             if(publishing)TransferResult.NeedsReconcile else{
                 try{stage.abandon()}catch(_:Exception){/* Persistent store owner reclaims its own stage only. */}
-                TransferResult.Failed((e as? Abort)?.why ?: TransferFailure.IO)
+                TransferResult.Failed((e as? Abort)?.why ?: if(e is SourceChangedException)TransferFailure.SOURCE_CHANGED else if(e is java.util.concurrent.CancellationException||e is InterruptedIOException)TransferFailure.CANCELLED else TransferFailure.IO)
             }
         }
     }

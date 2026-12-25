@@ -154,7 +154,7 @@ private class OfficialAceSession(private val cm:ConnectivityManager,private val 
             val value=size to c.lastModified
             val old=checked.putIfAbsent(relativePath,value)
             if(old!=null && old!=value)throw IOException("Camera file changed")
-            return WirelessObject(relativePath)
+            return WirelessObject(relativePath,size,c.lastModified.takeIf{it>0})
         }
         val head=connection(relativePath,"HEAD")
         try{if(head.responseCode !in listOf(405,501))return snapshot(head,false)}finally{head.disconnect()}
