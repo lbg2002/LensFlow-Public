@@ -3,53 +3,57 @@ package dev.lensflow.app.ui
 import android.content.Context
 import android.os.PowerManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.debounce
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.Job
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
-import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.*
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import dev.lensflow.app.BuildConfig
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 
 private data class GalleryReturn(val filter:Filter,val query:String,val reverse:Boolean,val index:Int,val offset:Int)
 internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, INFO, PRESETS, THEME, GLASS, DEFAULT_APP, CACHE, DENSITY, DESTINATION }
+
 @Composable fun LensFlowApp(model:LensScreenState,onAction:(LensAction)->Unit) {
     val ctx=LocalContext.current
     val systemDark=isSystemInDarkTheme()
     val dark=when(model.settings.theme){ThemeChoice.SYSTEM->systemDark;ThemeChoice.DARK->true;ThemeChoice.LIGHT->false}
-    val power=rememberConstrainedPower(ctx) || androidx.compose.ui.platform.LocalDensity.current.fontScale>=1.5f
+    val power=rememberConstrainedPower(ctx) || LocalDensity.current.fontScale>=1.5f
     val ink=palette(dark,power || model.settings.glass==GlassChoice.SAVER)
     val scheme=if(dark) darkColorScheme(primary=ink.accent,onPrimary=ink.onAccent,background=ink.bg,onBackground=ink.fg,surface=ink.panel,onSurface=ink.fg)
     else lightColorScheme(primary=ink.accent,onPrimary=ink.onAccent,background=ink.bg,onBackground=ink.fg,surface=ink.panel,onSurface=ink.fg)
@@ -109,6 +113,7 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun LensBody(m:LensScreenState,send:(LensAction)->Unit){
     var tab by rememberSaveable { mutableStateOf(Tab.CAMERA) }
     var filter by rememberSaveable { mutableStateOf(Filter.ALL) }
@@ -148,6 +153,7 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
     val collectionIds=if(filter==Filter.PICKS&&src==Source.LOCAL)m.pickCollectionIds else emptySet()
     val burstIds=if(filter==Filter.BURST&&m.burstSource==src)m.burstCandidateIds else emptySet()
     val list=remember(scopedPhotos,filter,query,reverse,collectionIds,burstIds){scopedPhotos.filterPhotos(filter,query,reverse,collectionIds,burstIds)}
+    val summary=remember(list){list.summarize()}
     val visibleById=remember(list){list.associateBy{it.id}}
     val selected=remember(list,pickedMembers){visiblePickedIds(list,pickedMembers)}
     val frozenCount=remember(pickedMembers){pickedMembers.values.sumOf{it.size}}
@@ -161,6 +167,8 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
     val activeGrid=if(src==Source.CAMERA)cameraGrid else localGrid
     val thresholdPx=with(LocalDensity.current){48.dp.roundToPx()}
     val compactHeader by remember(activeGrid,thresholdPx){derivedStateOf{activeGrid.firstVisibleItemIndex>0||activeGrid.firstVisibleItemScrollOffset>thresholdPx}}
+    val titleSizeSp by animateFloatAsState(if(compactHeader)21f else 30f,tween(if(I.saver)0 else 160),label="titleSize")
+
     fun stopSearch(){
         query="";searchOpen=false;keyboard?.hide()
         val pos=if(src==Source.CAMERA)cameraAnchor else localAnchor
@@ -173,8 +181,11 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
     }
     fun finishSheet(submitted:Boolean){deleteSheetCloseSignal(sheet==Sheet.DELETE,submitted)?.let(send);sheet=null}
     fun dismiss(){finishSheet(false)}
-    fun assign(ids:Set<String>){
-        pickedMembers=changeVisibleSelection(pickedMembers,list,ids)
+    fun assign(ids:Set<String>){pickedMembers=changeVisibleSelection(pickedMembers,list,ids)}
+    fun invertSel(){selecting=true;pickedMembers=invertVisibleSelection(pickedMembers,list)}
+    fun selectUnsaved(){
+        val ids=unsavedPhotoIds(list)
+        if(ids.isEmpty()) hint="当前列表均已保存" else {selecting=true;assign(ids)}
     }
     fun clearSel(){pickedMembers=emptyMap();selecting=false;compare=false;batchMore=false}
     fun switchDevice(f:CameraFamily){deviceMenu=false;pendingDevice=null;send(LensAction.ChooseCamera(f))}
@@ -242,66 +253,114 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
     LaunchedEffect(searchOpen){if(searchOpen){searchFocus.requestFocus();keyboard?.show()}}
     LaunchedEffect(m.lastSavedBatch?.batchId){m.lastSavedBatch?.takeIf{it.openOnArrival&&it.batchId!=seenBatch}?.let{showBatch(it)}}
     LaunchedEffect(hint?:m.status){val message=hint?:m.status;if(message!=null&&(message.startsWith("已交给")||message.startsWith("已打开")||message.startsWith("已保存"))){delay(4500);hint=null;send(LensAction.ClearStatus)}}
-    Box(Modifier.fillMaxSize().background(if(focus!=null||compare)Color(0xff101117) else I.bg).statusBarsPadding().navigationBarsPadding()){
+
+    Box(Modifier.fillMaxSize().background(if(focus!=null||compare)Color(0xff08090c) else I.bg).statusBarsPadding().navigationBarsPadding()){
         when {
             compare&&selected.size==2->ComparePage(list.filter{it.id in selected}.map{if(src==Source.CAMERA)it.copy(previewUri=m.cameraPreviews[it.id]?:it.previewUri)else it},if(src==Source.CAMERA)m.cameraEpoch else 0L,::leave)
-            focus!=null->PhotoViewer(focus,if(src==Source.CAMERA)m.cameraEpoch else 0L,src==Source.CAMERA,m.mayRequestImage(src,focus) && focus.detailUri==null && focus.members.any{it.format==Format.JPEG && it.readable},::leave,{shift(it)},{sheet=Sheet.INFO},{it.action()},canPlay=m.canPlayVideo(src),index=list.indexOfFirst{it.id==focus.id},count=list.size,previous=list.getOrNull(list.indexOfFirst{it.id==focus.id}-1)?.let{if(src==Source.CAMERA)it.copy(previewUri=m.cameraPreviews[it.id]?:it.previewUri)else it},next=list.getOrNull(list.indexOfFirst{it.id==focus.id}+1)?.let{if(src==Source.CAMERA)it.copy(previewUri=m.cameraPreviews[it.id]?:it.previewUri)else it},onRepair={sheet=Sheet.DESTINATION})
+            focus!=null->PhotoViewer(
+                p=focus,rev=if(src==Source.CAMERA)m.cameraEpoch else 0L,camera=src==Source.CAMERA,
+                canDetail=m.mayRequestImage(src,focus) && focus.detailUri==null && focus.members.any{it.format==Format.JPEG && it.readable},
+                back=::leave,shift={shift(it)},info={sheet=Sheet.INFO},action={it.action()},
+                canPlay=m.canPlayVideo(src),index=list.indexOfFirst{it.id==focus.id},count=list.size,
+                previous=list.getOrNull(list.indexOfFirst{it.id==focus.id}-1)?.let{if(src==Source.CAMERA)it.copy(previewUri=m.cameraPreviews[it.id]?:it.previewUri)else it},
+                next=list.getOrNull(list.indexOfFirst{it.id==focus.id}+1)?.let{if(src==Source.CAMERA)it.copy(previewUri=m.cameraPreviews[it.id]?:it.previewUri)else it},
+                onRepair={sheet=Sheet.DESTINATION},
+                items=list.map{if(src==Source.CAMERA)it.copy(previewUri=m.cameraPreviews[it.id]?:it.previewUri)else it},
+                onJump=::open
+            )
             tab==Tab.SETTINGS->SettingsPage(m,{sheet=it},send,dockInset)
             else->{
                 Column(Modifier.fillMaxSize()){
-                    Row(Modifier.fillMaxWidth().padding(start=16.dp,end=12.dp,top=8.dp),verticalAlignment=Alignment.CenterVertically){
+                    // Apple-style collapsing navigation header
+                    Row(Modifier.fillMaxWidth().padding(start=16.dp,end=12.dp,top=8.dp,bottom=4.dp),verticalAlignment=Alignment.CenterVertically){
                         if(selecting) {
-                            Column(Modifier.weight(1f)){Heading("已选 "+selected.size+" 项");Micro("${members.size} 个原件 · "+sizeSummary(members))}
-                            Chip("全选",false){assign(list.map{it.id}.toSet())}
+                            Column(Modifier.weight(1f)){
+                                Text("已选 ${selected.size} 项",color=I.fg,fontSize=24.sp,fontWeight=FontWeight.Bold,style=TabularStyle)
+                                Micro("${members.size} 个原件 · "+sizeSummary(members))
+                            }
+                            Chip("全选",selected.size==list.size && list.isNotEmpty()){assign(list.map{it.id}.toSet())}
+                            Chip("反选",false){invertSel()}
                             Chip("取消",false){clearSel()}
                         } else {
                             Column(Modifier.weight(1f)) {
-                                if(tab==Tab.CAMERA)Box{
-                                    Row(Modifier.clickable(role=Role.Button){deviceMenu=true}.semantics{contentDescription="切换相机，当前 "+m.cameraFamily.title}.heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
-                                        Text(if(!BuildConfig.PRIVATE_CAMERA_EDITION&&!m.sourceReadable())"相机" else if(m.aceFolderLabel!=null)"素材文件夹" else if(m.cameraFamily==CameraFamily.INSTA_ACE_PRO)"Ace Pro" else m.cameraFamily.title,Modifier.weight(1f,fill=false),fontWeight=FontWeight.SemiBold,fontSize=if(compactHeader)20.sp else 30.sp,lineHeight=34.sp,maxLines=1,overflow=TextOverflow.Ellipsis,color=I.fg)
-                                        Glyph("down",I.sub,Modifier.padding(horizontal=5.dp).size(16.dp))
+                                if(tab==Tab.CAMERA){
+                                    Box{
+                                        Row(Modifier.clickable(role=Role.Button){deviceMenu=true}.semantics{contentDescription="切换相机，当前 "+m.cameraFamily.title}.heightIn(min=40.dp),verticalAlignment=Alignment.CenterVertically){
+                                            Text(
+                                                if(!BuildConfig.PRIVATE_CAMERA_EDITION&&!m.sourceReadable())"相机" else if(m.aceFolderLabel!=null)"素材文件夹" else if(m.cameraFamily==CameraFamily.INSTA_ACE_PRO)"Ace Pro" else m.cameraFamily.title,
+                                                Modifier.weight(1f,fill=false),fontWeight=FontWeight.Bold,fontSize=titleSizeSp.sp,lineHeight=(titleSizeSp+6f).sp,maxLines=1,overflow=TextOverflow.Ellipsis,color=I.fg,letterSpacing=(-0.3).sp
+                                            )
+                                            Glyph("down",I.sub,Modifier.padding(horizontal=5.dp).size(16.dp))
+                                        }
+                                        DropdownMenu(expanded=deviceMenu,onDismissRequest={deviceMenu=false}){
+                                            DropdownMenuItem(text={Text("素材文件夹")},onClick={deviceMenu=false;send(LensAction.OpenDirectorySource)})
+                                            DropdownMenuItem(text={Text("连接 USB")},onClick={deviceMenu=false;send(LensAction.ConnectUsbSource)})
+                                            if(BuildConfig.PRIVATE_CAMERA_EDITION)CameraFamily.values().forEach{family->DropdownMenuItem(text={Text(family.title)},trailingIcon={if(family==m.cameraFamily)Text("✓")},onClick={
+                                                deviceMenu=false
+                                                if(family!=m.cameraFamily){if(m.switchNeedsConfirmation())pendingDevice=family else switchDevice(family)}
+                                            })}
+                                        }
                                     }
-                                    DropdownMenu(expanded=deviceMenu,onDismissRequest={deviceMenu=false}){
-                                        DropdownMenuItem(text={Text("素材文件夹")},onClick={deviceMenu=false;send(LensAction.OpenDirectorySource)})
-                                        DropdownMenuItem(text={Text("连接 USB")},onClick={deviceMenu=false;send(LensAction.ConnectUsbSource)})
-                                        if(BuildConfig.PRIVATE_CAMERA_EDITION)CameraFamily.values().forEach{family->DropdownMenuItem(text={Text(family.title)},trailingIcon={if(family==m.cameraFamily)Text("✓")},onClick={
-                                            deviceMenu=false
-                                            if(family!=m.cameraFamily){if(m.switchNeedsConfirmation())pendingDevice=family else switchDevice(family)}
-                                        })}
+                                    // Live two-line Apple status subtitle (tappable to manage connection)
+                                    val statusText=if(m.aceFolderLabel!=null)"只读 · ${m.aceFolderLabel}" else if(m.cameraFamily==CameraFamily.INSTA_ACE_PRO)m.aceSourceStatus() else if(m.connection.demo)"演示相机 · 只读" else m.connection.status
+                                    val dotColor=when{m.sourceReadable()->I.safe;m.connection.busy->Color(0xffff9f0a);else->I.sub.copy(alpha=.6f)}
+                                    Row(Modifier.clip(CircleShape).clickable(role=Role.Button){sheet=Sheet.CONNECTION}.padding(vertical=2.dp,horizontal=2.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                                        StatusDot(dotColor)
+                                        Text(statusText,color=I.sub,fontSize=12.sp,fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis)
                                     }
-                                } else if(activeBatch!=null)Text((if(activeBatch!!.isDerivative)"本次导入结果 · " else "本次保存 · ")+activeBatch!!.successCount,color=I.fg,fontWeight=FontWeight.SemiBold,fontSize=24.sp,maxLines=1) else Text("本地",color=I.fg,fontWeight=FontWeight.SemiBold,fontSize=if(compactHeader)20.sp else 30.sp)
+                                } else if(activeBatch!=null){
+                                    Text((if(activeBatch!!.isDerivative)"本次导入结果 · " else "本次保存 · ")+activeBatch!!.successCount,color=I.fg,fontWeight=FontWeight.Bold,fontSize=22.sp,maxLines=1,style=TabularStyle)
+                                } else {
+                                    Text("本地",color=I.fg,fontWeight=FontWeight.Bold,fontSize=titleSizeSp.sp,lineHeight=(titleSizeSp+6f).sp,letterSpacing=(-0.3).sp)
+                                }
                             }
-                            if(tab==Tab.CAMERA)Chip(if(m.aceFolderLabel!=null)"只读" else if(m.cameraFamily==CameraFamily.INSTA_ACE_PRO)m.aceSourceStatus() else if(m.connection.demo)"演示相机" else m.connection.status,m.sourceReadable()){sheet=Sheet.CONNECTION}
-                            else if(activeBatch!=null)IconAct("close","关闭本批",{closeBatch()}) else IconAct("plus","导入素材",{send(LensAction.ImportLocal)})
-                            if(photos.isNotEmpty())IconAct("search","查找素材",{beginSearch()})
-                            if(list.isNotEmpty())Chip("选择",false){selecting=true}
+                            if(tab==Tab.LOCAL && activeBatch!=null) IconAct("close","关闭本批",{closeBatch()})
+                            else if(tab==Tab.LOCAL) IconAct("plus","导入素材",{send(LensAction.ImportLocal)})
+                            if(photos.isNotEmpty()) IconAct("search","查找素材",{beginSearch()})
+                            if(list.isNotEmpty()) Chip("选择",false){selecting=true}
                         }
                     }
+
                     if(searchOpen){
-                        Row(Modifier.fillMaxWidth().padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically){
-                            OutlinedTextField(query,{query=it},Modifier.weight(1f).focusRequester(searchFocus),label={Text("文件名 / 日期")},singleLine=true)
+                        Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
+                            OutlinedTextField(query,{query=it},Modifier.weight(1f).focusRequester(searchFocus),placeholder={Text("搜索文件名或日期")},singleLine=true,shape=CircleShape)
+                            Spacer(Modifier.width(6.dp))
                             Chip("取消",false){stopSearch()}
                         }
-                        Micro("已载入 ${scopedPhotos.size} 项中找到 ${list.size} 项",Modifier.padding(14.dp,5.dp))
+                        Micro("已载入 ${scopedPhotos.size} 项中找到 ${list.size} 项",Modifier.padding(horizontal=18.dp,vertical=3.dp))
                     }
                     if(selecting && hiddenCount>0) Row(Modifier.padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically){
                         Micro("另 $hiddenCount 个原件隐藏",Modifier.weight(1f));Chip("查看全部已选",false){filter=Filter.ALL;query="";activeBatch=null;batchReturn=null;searchOpen=false;keyboard?.hide()}
                     }
+
+                    // Apple Photos segmented filter bar + quick utility strip
                     if(photos.isNotEmpty() || query.isNotBlank() || filter!=Filter.ALL) {
-                        Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically) {
-                            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())){
-                                val quick=if(src==Source.LOCAL||m.cameraFamily==CameraFamily.INSTA_ACE_PRO)listOf(Filter.ALL,Filter.PHOTOS,Filter.VIDEOS,Filter.STARS) else listOf(Filter.ALL,Filter.RAW,Filter.JPEG,Filter.STARS)
-                                quick.forEach{f->Chip(filterTitle(f),filter==f){filter=f}}
-                                if(filter !in quick)Chip(filterTitle(filter),true){filter=Filter.ALL}
-                                if(query.isNotBlank())Chip("搜索",true){stopSearch()}
+                        val quick=if(src==Source.LOCAL||m.cameraFamily==CameraFamily.INSTA_ACE_PRO)listOf(Filter.ALL,Filter.PHOTOS,Filter.VIDEOS,Filter.STARS) else listOf(Filter.ALL,Filter.RAW,Filter.JPEG,Filter.STARS)
+                        Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=4.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                            SegmentedPillBar(
+                                items=quick.map{it to filterTitle(it)},
+                                selected=filter.takeIf{it in quick},
+                                onSelect={filter=it},
+                                modifier=Modifier.fillMaxWidth()
+                            )
+                            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                                Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                                    Micro("${summary.items} 项 · ${summary.sizeText}"+(if(summary.favorites>0)" · ♥ ${summary.favorites}" else ""))
+                                    if(filter !in quick) Chip(filterTitle(filter)+" ×",true){filter=Filter.ALL}
+                                    if(selecting && src==Source.CAMERA) Chip("仅选未保存",false){selectUnsaved()}
+                                }
+                                IconAct("sort",if(reverse)"最早在前" else "最新在前",{reverse=!reverse},selected=reverse)
+                                IconAct("grid","网格密度",{sheet=Sheet.DENSITY})
+                                IconAct("filter","筛选与排序",{sheet=Sheet.FILTER},selected=filter!=Filter.ALL||query.isNotBlank()||reverse)
+                                if(list.isNotEmpty()) IconAct("calendar","按日期定位",{dateMenu=true})
                             }
-                            IconAct("filter","筛选与排序",{sheet=Sheet.FILTER},selected=filter!=Filter.ALL||query.isNotBlank()||reverse)
-                            if(list.isNotEmpty())IconAct("calendar","按日期定位",{dateMenu=true})
                         }
                     }
-                    if(src==Source.LOCAL && m.localLoading) Micro("正在载入本地素材 · 全选仅含当前已载入的结果",Modifier.padding(start=18.dp,bottom=5.dp))
+
+                    if(src==Source.LOCAL && m.localLoading) Micro("正在载入本地素材 · 全选仅含当前已载入的结果",Modifier.padding(start=18.dp,bottom=4.dp))
                     if(src==Source.CAMERA && m.cameraFamily==CameraFamily.CANON_R50 && !m.connection.online && photos.isNotEmpty())
-                        Micro("离线目录  ·  未核对相机当前状态",Modifier.padding(start=18.dp,bottom=5.dp))
+                        Micro("离线目录 · 未核对相机当前状态",Modifier.padding(start=18.dp,bottom=4.dp))
+
                     val ace=src==Source.CAMERA && m.cameraFamily==CameraFamily.INSTA_ACE_PRO
                     if(list.isEmpty() && src==Source.CAMERA && !BuildConfig.PRIVATE_CAMERA_EDITION && !m.sourceReadable()&&!m.connection.busy && photos.isEmpty()) EmptyPage("浏览相机素材","选择手机或读卡器中的拍摄目录，或通过 USB 连接相机。","选择素材文件夹",icon="camera",bottom=dockInset,secondary="连接 USB",onSecondary={send(LensAction.ConnectUsbSource)}){send(LensAction.OpenDirectorySource)}
                     else if(list.isEmpty() && ace) EmptyPage(
@@ -321,26 +380,44 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
                 }
             }
         }
+
+        // Bottom Liquid Glass floating dock + contextual transfer/batch pill
         if(focus==null&&!compare) {
-            Column(Modifier.align(Alignment.BottomCenter).widthIn(max=530.dp).fillMaxWidth().onSizeChanged{dockHeight=it.height}.padding(horizontal=16.dp,vertical=8.dp),horizontalAlignment=Alignment.CenterHorizontally){
+            Column(Modifier.align(Alignment.BottomCenter).widthIn(max=520.dp).fillMaxWidth().onSizeChanged{dockHeight=it.height}.padding(horizontal=18.dp,vertical=10.dp),horizontalAlignment=Alignment.CenterHorizontally){
                 if(m.transfers.any{it.canCancel||it.canReconcile} && tab!=Tab.SETTINGS){
                     val j=m.transfers.firstOrNull{it.canCancel||it.canReconcile}?:m.transfers.first()
-                    Glass(Modifier.padding(bottom=5.dp),20){Chip(j.status+" · "+transferProgress(j),false){sheet=Sheet.TASKS}}
+                    Glass(Modifier.padding(bottom=6.dp),22){
+                        Row(Modifier.clickable{sheet=Sheet.TASKS}.padding(horizontal=16.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                            StatusDot(if(j.canReconcile)Color(0xffff9f0a) else I.accent)
+                            Text(j.status+" · "+transferProgress(j),color=I.fg,fontSize=13.sp,fontWeight=FontWeight.Medium,style=TabularStyle)
+                        }
+                    }
                 }
                 m.lastSavedBatch?.takeIf{it.batchId!=seenBatch && it.successCount>0}?.let{batch->
-                    if(tab!=Tab.SETTINGS)Glass(Modifier.padding(bottom=5.dp).fillMaxWidth(),22){Row(Modifier.clickable{showBatch(batch)}.padding(horizontal=14.dp).heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){Text((if(batch.isDerivative)"已导入 " else "已保存 ")+batch.successCount+" 个文件",Modifier.weight(1f),color=I.safe,fontWeight=FontWeight.Medium);Text("查看本批 ›",color=I.accent,fontSize=14.sp)}}
+                    if(tab!=Tab.SETTINGS)Glass(Modifier.padding(bottom=6.dp).fillMaxWidth(),24){
+                        Row(Modifier.clickable{showBatch(batch)}.padding(horizontal=14.dp).heightIn(min=50.dp),verticalAlignment=Alignment.CenterVertically){
+                            Box(Modifier.size(24.dp).clip(CircleShape).background(I.safe),contentAlignment=Alignment.Center){
+                                Glyph("check",Color.White,Modifier.size(14.dp))
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Text((if(batch.isDerivative)"已导入 " else "已保存 ")+batch.successCount+" 个原件",Modifier.weight(1f),color=I.fg,fontWeight=FontWeight.SemiBold,fontSize=14.sp,style=TabularStyle)
+                            Text("查看本批 ›",color=I.accent,fontSize=14.sp,fontWeight=FontWeight.SemiBold)
+                        }
+                    }
                 }
                 Glass(radius=32){
-                    Row(Modifier.fillMaxWidth().padding(horizontal=6.dp,vertical=5.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(2.dp)){
+                    Row(Modifier.fillMaxWidth().padding(horizontal=6.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)){
                         if(selecting){
-                            if(src==Source.CAMERA) Act("保存原件",{ViewerAction.DOWNLOAD.action()},modifier=Modifier.weight(1.65f).heightIn(min=52.dp),enabled=members.isNotEmpty()&&members.all{it.readable}&&m.sourceReadable(),primary=true)
+                            if(src==Source.CAMERA) Act("保存原件",{ViewerAction.DOWNLOAD.action()},modifier=Modifier.weight(1.7f).heightIn(min=48.dp),enabled=members.isNotEmpty()&&members.all{it.readable}&&m.sourceReadable(),primary=true)
                             IconAct("heart","收藏",{ViewerAction.FAVORITE.action()},Modifier.weight(1f),caption=true,enabled=selected.isNotEmpty())
                             IconAct("share","分享",{ViewerAction.SHARE.action()},Modifier.weight(1f),caption=true,enabled=members.isNotEmpty()&&members.all{it.readable})
                             if(src==Source.LOCAL&&selected.size==2&&photos.filter{it.id in selected}.none{it.isVideo})IconAct("compare","对比",{ViewerAction.COMPARE.action()},Modifier.weight(1f),caption=true)
                             Box(Modifier.weight(1f)){
                                 IconAct("more","更多",{batchMore=true},Modifier.fillMaxWidth(),caption=true,enabled=selected.isNotEmpty())
                                 DropdownMenu(expanded=batchMore,onDismissRequest={batchMore=false}){
-                                    DropdownMenuItem(text={Text("两图对比")},enabled=selected.size==2&&photos.filter{it.id in selected}.none{it.isVideo},onClick={batchMore=false;ViewerAction.COMPARE.action()})
+                                    DropdownMenuItem(text={Text("两图对比 / 卷帘")},enabled=selected.size==2&&photos.filter{it.id in selected}.none{it.isVideo},onClick={batchMore=false;ViewerAction.COMPARE.action()})
+                                    DropdownMenuItem(text={Text("反选当前列表")},onClick={batchMore=false;invertSel()})
+                                    if(src==Source.CAMERA) DropdownMenuItem(text={Text("仅选未保存")},onClick={batchMore=false;selectUnsaved()})
                                     if(src==Source.LOCAL){
                                         DropdownMenuItem(text={Text("加入待挑选")},enabled=members.any{it.id !in m.pickCollectionIds},onClick={batchMore=false;pickCollection(true)})
                                         DropdownMenuItem(text={Text("移出待挑选")},enabled=members.any{it.id in m.pickCollectionIds},onClick={batchMore=false;pickCollection(false)})
@@ -355,24 +432,56 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
                 }
             }
         }
+
         (hint?:m.status)?.let { msg ->
-            Glass(Modifier.align(if(focus!=null||compare)Alignment.TopCenter else Alignment.BottomCenter).padding(bottom=if(focus!=null||compare)0.dp else dockInset+4.dp).padding(8.dp),16){Row(Modifier.widthIn(max=460.dp).padding(start=12.dp),verticalAlignment=Alignment.CenterVertically){Text(msg,Modifier.weight(1f,false),fontSize=13.sp,color=I.fg);IconAct("close","关闭消息",{hint=null;send(LensAction.ClearStatus)})}}
+            Glass(Modifier.align(if(focus!=null||compare)Alignment.TopCenter else Alignment.BottomCenter).padding(bottom=if(focus!=null||compare)0.dp else dockInset+6.dp).padding(10.dp),22){
+                Row(Modifier.widthIn(max=460.dp).padding(start=14.dp,end=4.dp),verticalAlignment=Alignment.CenterVertically){
+                    Text(msg,Modifier.weight(1f,false),fontSize=13.sp,color=I.fg)
+                    IconAct("close","关闭消息",{hint=null;send(LensAction.ClearStatus)})
+                }
+            }
         }
+
+        // Apple-style bottom sheet for Date Jump (replaces cramped AlertDialog)
         if(dateMenu){
             val dates=remember(list){list.groupBy{it.date}.map{it.key to it.value.size}}
-            var dateQuery by remember{mutableStateOf("")};var datePage by remember{mutableIntStateOf(0)}
-            val hits=dates.filter{dateQuery.isBlank()||dateTitle(it.first).contains(dateQuery)}
-            AlertDialog(onDismissRequest={dateMenu=false},title={Text(if(src==Source.LOCAL)"定位入库日期" else "定位日期")},text={
-                Column(Modifier.verticalScroll(rememberScrollState())){OutlinedTextField(dateQuery,{dateQuery=it;datePage=0},singleLine=true,label={Text("日期")})
-                    hits.drop(datePage*12).take(12).forEach{(d,n)->Chip("${dateTitle(d)} · $n 项",false){
-                        val i=dates.takeWhile{it.first!=d}.sumOf{it.second+1}
-                        val g=if(src==Source.CAMERA)cameraGrid else localGrid
-                        dateMenu=false;scope.launch{g.scrollToItem(i)}
-                    }}
-                    Row{if(datePage>0)Chip("上一页",false){datePage--};if((datePage+1)*12<hits.size)Chip("下一页",false){datePage++}}
+            var dateQuery by remember{mutableStateOf("")}
+            val hits=dates.filter{dateQuery.isBlank()||dateTitle(it.first).contains(dateQuery,true)||it.first.contains(dateQuery,true)}
+            val dateSheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)
+            ModalBottomSheet(onDismissRequest={dateMenu=false},sheetState=dateSheetState,containerColor=I.panel,contentColor=I.fg,shape=RoundedCornerShape(topStart=28.dp,topEnd=28.dp)){
+                Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(start=20.dp,end=20.dp,bottom=28.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
+                    Row(verticalAlignment=Alignment.CenterVertically){
+                        Text(if(src==Source.LOCAL)"定位入库日期" else "按拍摄日期定位",Modifier.weight(1f),color=I.fg,fontSize=22.sp,fontWeight=FontWeight.Bold)
+                        Box(Modifier.size(34.dp).clip(CircleShape).background(I.line.copy(alpha=.35f)).clickable(role=Role.Button){dateMenu=false},contentAlignment=Alignment.Center){
+                            Glyph("close",I.fg,Modifier.size(16.dp))
+                        }
+                    }
+                    OutlinedTextField(dateQuery,{dateQuery=it},singleLine=true,placeholder={Text("搜索日期，如 12 月 20 日")},modifier=Modifier.fillMaxWidth(),shape=CircleShape)
+                    if(hits.isEmpty()) Micro("没有匹配的日期分组")
+                    else SolidPanel(Modifier.fillMaxWidth(),18){
+                        Column{
+                            hits.take(24).forEachIndexed{idx,(d,n)->
+                                Row(
+                                    Modifier.fillMaxWidth().clickable{
+                                        val i=dates.takeWhile{it.first!=d}.sumOf{it.second+1}
+                                        val g=if(src==Source.CAMERA)cameraGrid else localGrid
+                                        dateMenu=false;scope.launch{g.scrollToItem(i)}
+                                    }.heightIn(min=50.dp).padding(horizontal=16.dp,vertical=10.dp),
+                                    verticalAlignment=Alignment.CenterVertically
+                                ){
+                                    Text(dateTitle(d),Modifier.weight(1f),color=I.fg,fontSize=15.sp,fontWeight=FontWeight.Medium)
+                                    Text("$n 项",color=I.sub,fontSize=13.sp,style=TabularStyle)
+                                    Spacer(Modifier.width(6.dp))
+                                    Glyph("next",I.sub.copy(alpha=.65f),Modifier.size(14.dp))
+                                }
+                                if(idx<hits.take(24).lastIndex)HorizontalDivider(Modifier.padding(start=16.dp),color=I.line.copy(alpha=.45f))
+                            }
+                        }
+                    }
                 }
-            },confirmButton={TextButton(onClick={dateMenu=false}){Text("关闭")}})
+            }
         }
+
         pendingDevice?.let { next ->
             AlertDialog(onDismissRequest={pendingDevice=null},title={Text("切换到 "+next.title+"？")},text={Text("当前来源会关闭，进行中的读取或传输可能中断。")},
                 confirmButton={TextButton(onClick={switchDevice(next)}){Text("切换来源")}},
@@ -384,17 +493,23 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
         }
     }
 }
+
 @Composable internal fun EmptyPage(title:String,description:String,action:String,enabled:Boolean=true,icon:String="camera",loading:Boolean=false,bottom:Dp=0.dp,secondary:String?=null,onSecondary:()->Unit={},click:()->Unit){
     Box(Modifier.fillMaxSize().padding(start=28.dp,end=28.dp,bottom=bottom),contentAlignment=Alignment.Center){
         Column(horizontalAlignment=Alignment.CenterHorizontally){
             if(loading)CircularProgressIndicator(Modifier.size(36.dp),color=I.accent,strokeWidth=3.dp)
-            else SolidPanel(Modifier.size(68.dp),22){Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){Glyph(icon,I.accent,Modifier.size(35.dp))}}
-            Spacer(Modifier.height(16.dp));Text(title,color=I.fg,fontSize=22.sp,fontWeight=FontWeight.SemiBold,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
-            Text(description,Modifier.padding(vertical=12.dp),color=I.sub,fontSize=14.sp,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
-            if(!loading){Act(action,click,enabled=enabled,primary=true);secondary?.let{Spacer(Modifier.height(8.dp));TextButton(onClick=onSecondary){Text(it)}}}
+            else SolidPanel(Modifier.size(72.dp),22){Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){Glyph(icon,I.accent,Modifier.size(34.dp))}}
+            Spacer(Modifier.height(16.dp))
+            Text(title,color=I.fg,fontSize=22.sp,fontWeight=FontWeight.Bold,textAlign=TextAlign.Center)
+            Text(description,Modifier.padding(vertical=12.dp),color=I.sub,fontSize=14.sp,lineHeight=20.sp,textAlign=TextAlign.Center)
+            if(!loading){
+                Act(action,click,enabled=enabled,primary=true)
+                secondary?.let{Spacer(Modifier.height(8.dp));TextButton(onClick=onSecondary){Text(it,color=I.accent,fontWeight=FontWeight.Medium)}}
+            }
         }
     }
 }
+
 @OptIn(ExperimentalFoundationApi::class,kotlinx.coroutines.FlowPreview::class)
 @Composable private fun PhotoGrid(photos:List<LensPhoto>,n:Int,grid:LazyGridState,selected:Set<String>,selecting:Boolean,rev:Long,click:(LensPhoto)->Unit,long:(LensPhoto)->Unit,change:(Int)->Unit,demo:Boolean,bottom:Dp,hasMore:Boolean,moreEnabled:Boolean,more:()->Unit,selectRange:(Set<String>,Boolean)->Unit,validateVisible:(List<String>)->Unit={},local:Boolean=false,dateClick:()->Unit={},previewMap:Map<String,String> = emptyMap(),visibleCamera:(List<String>)->Unit={}){
     val groups=remember(photos){photos.groupBy{it.date}}
@@ -445,7 +560,6 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
             },onDragEnd={end()},onDragCancel={end()},onHorizontalDrag={ev,_->visit(ev.position);ev.consume()})}finally{end()}
         }else Modifier)
         LazyVerticalGrid(columns=GridCells.Fixed(cols),state=grid,modifier=Modifier.fillMaxSize().pointerInput(grid){
-            // This node remains stable when selection mode inserts/removes its drag recognizer.
             awaitEachGesture{
                 awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
                 tapGuard.newGesture()
@@ -466,34 +580,53 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
                     }
                 } while(e.changes.any{it.pressed})
             }
-        },contentPadding=PaddingValues(start=6.dp,end=6.dp,bottom=bottom+10.dp),verticalArrangement=Arrangement.spacedBy(3.dp),horizontalArrangement=Arrangement.spacedBy(3.dp)){
+        },contentPadding=PaddingValues(start=6.dp,end=6.dp,bottom=bottom+12.dp),verticalArrangement=Arrangement.spacedBy(3.dp),horizontalArrangement=Arrangement.spacedBy(3.dp)){
             groups.forEach { (date,ps)->
                 item(key="date:"+date,span={GridItemSpan(maxLineSpan)}){
-                    Row(Modifier.padding(horizontal=10.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
-                        Text(dateTitle(date),Modifier.weight(1f).clickable{dateClick()}.heightIn(min=48.dp).wrapContentHeight(Alignment.CenterVertically),fontWeight=FontWeight.SemiBold,color=I.fg,fontSize=17.sp)
+                    Row(Modifier.padding(horizontal=10.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
+                        Text(dateTitle(date),Modifier.weight(1f).clickable{dateClick()}.heightIn(min=44.dp).wrapContentHeight(Alignment.CenterVertically),fontWeight=FontWeight.Bold,color=I.fg,fontSize=17.sp)
                         if(selecting){val all=ps.all{it.id in selected};Chip(if(all)"取消当日" else "选择当日",all){selectRange(ps.map{it.id}.toSet(),!all)}}
-                        else Micro(if(local)"按入库日期" else "${ps.size} 项")
+                        else Micro(if(local)"按入库日期 · ${ps.size}" else "${ps.size} 项")
                     }
                 }
                 items(ps,key={ "p:"+it.id },contentType={ "shot" }){p->
                     val chosen=p.id in selected
                     val pair=p.members.map{it.format}.toSet().containsAll(listOf(Format.RAW,Format.JPEG))
                     val badge=if(pair)"RAW + J" else if(p.isVideo)p.videoBadge() else if(p.members.firstOrNull()?.format==Format.JPEG)"" else p.members.firstOrNull()?.format?.name?:""
-                    Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(3.dp)).clickable(onClick={if(tapGuard.allowTap(p.id))click(p)}).semantics{this.selected=chosen;contentDescription=p.name+" · "+p.members.size+" 个原件"+(if(badge.isNotBlank())" · "+badge else "")+(if(demo)" · 演示" else "");customActions=listOf(CustomAccessibilityAction(if(chosen)"取消选择" else "选择素材"){long(p);true},CustomAccessibilityAction("增大缩略图"){change((cols-1).coerceAtLeast(2));true},CustomAccessibilityAction("缩小缩略图"){change((cols+1).coerceAtMost(6));true})}){
+                    val tileShape=RoundedCornerShape(4.dp)
+                    Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(tileShape).clickable(onClick={if(tapGuard.allowTap(p.id))click(p)}).semantics{this.selected=chosen;contentDescription=p.name+" · "+p.members.size+" 个原件"+(if(badge.isNotBlank())" · "+badge else "")+(if(demo)" · 演示" else "");customActions=listOf(CustomAccessibilityAction(if(chosen)"取消选择" else "选择素材"){long(p);true},CustomAccessibilityAction("增大缩略图"){change((cols-1).coerceAtLeast(2));true},CustomAccessibilityAction("缩小缩略图"){change((cols+1).coerceAtMost(6));true})}){
                         GalleryCover(p.copy(previewUri=previewMap[p.id]?:p.previewUri),rev,Modifier.fillMaxSize())
-                        if(chosen)Box(Modifier.fillMaxSize().border(2.dp,I.accent,RoundedCornerShape(3.dp)))
-                        if(selecting)Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(24.dp).clip(RoundedCornerShape(50)).background(if(chosen)I.accent else Color.Black.copy(alpha=.56f)).border(1.dp,Color.White.copy(alpha=.8f),RoundedCornerShape(50)),contentAlignment=Alignment.Center){if(chosen)Text("✓",color=I.onAccent,fontWeight=FontWeight.Bold,fontSize=16.sp)}
-                        if((p.favorite||badge.isNotBlank())&&cols<=4)Text((if(p.favorite)"♥  " else "")+badge,Modifier.align(Alignment.BottomStart).padding(4.dp).background(Color.Black.copy(alpha=.72f),RoundedCornerShape(4.dp)).padding(horizontal=4.dp,vertical=2.dp),color=Color.White,fontSize=12.sp,maxLines=1)
-                        if(p.members.any{it.possibleSaved}&&cols<=4)Text("可能已保存",Modifier.align(Alignment.BottomEnd).padding(4.dp).background(Color.Black.copy(alpha=.74f),RoundedCornerShape(4.dp)).padding(3.dp),color=Color.White,fontSize=11.sp,maxLines=1)
+                        if(chosen)Box(Modifier.fillMaxSize().background(I.accent.copy(alpha=.16f)).border(2.dp,I.accent,tileShape))
+                        if(selecting)Box(
+                            Modifier.align(Alignment.TopEnd).padding(6.dp).size(24.dp).clip(CircleShape)
+                                .background(if(chosen)I.accent else Color.Black.copy(alpha=.48f))
+                                .border(1.5.dp,Color.White.copy(alpha=.9f),CircleShape),
+                            contentAlignment=Alignment.Center
+                        ){
+                            if(chosen)Glyph("check",I.onAccent,Modifier.size(14.dp))
+                        }
+                        if((p.favorite||badge.isNotBlank())&&cols<=4){
+                            Row(
+                                Modifier.align(Alignment.BottomStart).padding(5.dp).clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha=.68f)).padding(horizontal=6.dp,vertical=2.dp),
+                                verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)
+                            ){
+                                if(p.favorite)Glyph("heart_filled",Color(0xffff5c77),Modifier.size(11.dp))
+                                if(badge.isNotBlank())Text(badge,color=Color.White,fontSize=11.sp,fontWeight=FontWeight.SemiBold,maxLines=1)
+                            }
+                        }
+                        if(p.members.any{it.possibleSaved}&&cols<=4){
+                            Text("可能已保存",Modifier.align(Alignment.BottomEnd).padding(5.dp).clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha=.72f)).padding(horizontal=5.dp,vertical=2.dp),color=Color.White,fontSize=10.sp,fontWeight=FontWeight.Medium,maxLines=1)
+                        }
                     }
                 }
             }
             if(hasMore)item(key="ace:more",span={GridItemSpan(maxLineSpan)}){
-                Box(Modifier.fillMaxWidth().padding(8.dp),contentAlignment=Alignment.Center){Act("载入更多素材",more,enabled=moreEnabled)}
+                Box(Modifier.fillMaxWidth().padding(10.dp),contentAlignment=Alignment.Center){Act("载入更多素材",more,enabled=moreEnabled)}
             }
         }
     }
 }
+
 internal fun transferProgress(t:LensTransfer):String {
     val total=t.total
     return if(total!=null && total>0)((t.bytes.toDouble()/total*100).toInt().coerceIn(0,100)).toString()+"%" else if(t.bytes>0)SizeText(t.bytes) else "大小待定"
@@ -502,14 +635,16 @@ internal fun SizeText(v:Long?)=when {
     v==null->"大小未知";v<1024->"$v B";v<1024*1024->"%.1f KiB".format(v/1024.0);v<1024L*1024*1024->"%.1f MiB".format(v/1048576.0);else->"%.2f GiB".format(v/1073741824.0)
 }
 
-
-
 @Composable private fun GalleryCover(p:LensPhoto,revision:Long,modifier:Modifier) {
     if(!p.isVideo) ShotImage(p,"$revision:"+p.id,modifier)
-    else Box(modifier.background(Color(0xff253335)),contentAlignment=Alignment.Center) {
-        Column(Modifier.padding(6.dp),horizontalAlignment=Alignment.CenterHorizontally){
-            Glyph("play",Color.White.copy(alpha=.8f),Modifier.size(24.dp).semantics { contentDescription="视频" })
-            Text(p.name,color=Color.White,fontSize=11.sp,maxLines=2,overflow=TextOverflow.Ellipsis,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+    else Box(modifier.background(Brush.verticalGradient(listOf(Color(0xff232d38),Color(0xff14181f)))),contentAlignment=Alignment.Center) {
+        Box(Modifier.size(36.dp).clip(CircleShape).background(Color.Black.copy(alpha=.46f)).border(0.75.dp,Color.White.copy(alpha=.35f),CircleShape),contentAlignment=Alignment.Center){
+            Glyph("play",Color.White,Modifier.size(16.dp).semantics { contentDescription="视频" })
         }
+        Text(
+            p.name,
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(alpha=.72f)))).padding(horizontal=6.dp,vertical=4.dp),
+            color=Color.White.copy(alpha=.92f),fontSize=10.sp,maxLines=1,overflow=TextOverflow.Ellipsis,textAlign=TextAlign.Center
+        )
     }
 }

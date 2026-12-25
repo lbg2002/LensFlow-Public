@@ -29,4 +29,24 @@ class LensUiLogicTest {
     @Test fun burstFilterOnlyIncludesProvenMembers(){val matches=listOf(group,other).filterPhotos(Filter.BURST,"",false,burstIds=setOf("j"));assertEquals(listOf("j"),matches.flatMap{it.members}.map{it.id});assertTrue(listOf(group).filterPhotos(Filter.BURST,"",false,collectionIds=setOf("j")).isEmpty())}
     @Test fun collectionIsLocalOnlyAndBurstIsNotAConstantFilter(){assertTrue(Filter.PICKS in availableFilters(Source.LOCAL,CameraFamily.CANON_R50));assertFalse(Filter.PICKS in availableFilters(Source.CAMERA,CameraFamily.CANON_R50));assertFalse(Filter.BURST in availableFilters(Source.LOCAL,CameraFamily.CANON_R50))}
     @Test fun tileSamplerCapsDecodedPixelsAndAvoidsOversampling(){assertEquals(1,regionSample(901,201,1.3f));assertEquals(8,regionSample(900,201,.125f));val s=regionSample(8001,7001,1f);assertTrue(((8001+s-1)/s).toLong()*((7001+s-1)/s)<=2_500_000L)}
+    @Test fun invertSelectionPreservesHiddenMembersAndFlipsVisibleOnly(){
+        val initial=changeVisibleSelection(emptyMap(),listOf(group),setOf("pair"))
+        val jpegOnly=listOf(group,other).filterPhotos(Filter.JPEG,"",false)
+        val flipped=invertVisibleSelection(initial,jpegOnly)
+        assertEquals(setOf("r"),flipped["pair"])
+        assertEquals(setOf("j2"),flipped["single"])
+    }
+    @Test fun unsavedAndSummaryHelpersReflectPhysicalMembers(){
+        val unsaved=unsavedPhotoIds(listOf(group,other))
+        assertEquals(setOf("pair"),unsaved)
+        val summary=listOf(group,other).summarize()
+        assertEquals(2,summary.items)
+        assertEquals(3,summary.members)
+        assertEquals(1,summary.favorites)
+    }
+    @Test fun quickMetaPillsSurfaceFormatAndResolutionBounded(){
+        val rich=group.copy(pixelWidth=6000,pixelHeight=4000,members=listOf(jpeg.copy(bytes=4_200_000L),raw.copy(bytes=24_000_000L)))
+        val pills=rich.quickMetaPills()
+        assertEquals(listOf("RAW + JPEG","6000×4000","28.2 MB"),pills)
+    }
 }

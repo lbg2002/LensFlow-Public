@@ -303,3 +303,42 @@ internal fun LensScreenState.canConnect(method:ConnectMethod):Boolean = cameraFa
     ConnectMethod.WIFI_READ_ONLY->connection.wifiAlbumEnabled
     ConnectMethod.DEMO->demoAvailable
 }
+
+/** Lightweight gallery metrics for header/settings summary without touching I/O or camera state. */
+internal data class GallerySummary(val items:Int,val members:Int,val favorites:Int,val sizeText:String)
+internal fun List<LensPhoto>.summarize():GallerySummary {
+    val allMembers=flatMap{it.members}.distinctBy{it.id}
+    return GallerySummary(items=size,members=allMembers.size,favorites=count{it.favorite},sizeText=if(allMembers.isEmpty())"0 项" else sizeSummary(allMembers))
+}
+
+/** Invert selection strictly within the currently visible scope while preserving frozen hidden members. */
+internal fun invertVisibleSelection(previous:Map<String,Set<String>>,visible:List<LensPhoto>):Map<String,Set<String>> {
+    val picked=visiblePickedIds(visible,previous)
+    val inverted=visible.asSequence().map{it.id}.filter{it !in picked}.toSet()
+    return changeVisibleSelection(previous,visible,inverted)
+}
+
+/** Select visible camera items that still have at least one readable unsaved physical member. */
+internal fun unsavedPhotoIds(visible:List<LensPhoto>):Set<String> =
+    visible.asSequence().filter{p->p.members.any{!it.saved && it.readable}}.map{it.id}.toSet()
+
+/** Compact metadata pills surfaced in the Apple-style photo viewer overlay. */
+internal fun LensPhoto.quickMetaPills():List<String> {
+    val pills=mutableListOf<String>()
+    val formats=members.map{it.format}.toSet()
+    val fmt=when{
+        formats.containsAll(listOf(Format.RAW,Format.JPEG))->"RAW + JPEG"
+        isVideo->videoBadge().ifBlank{"视频"}
+        Format.RAW in formats->"RAW"
+        Format.JPEG in formats->"JPEG"
+        else->members.firstOrNull()?.format?.name.orEmpty()
+    }
+    if(fmt.isNotBlank())pills+=fmt
+    if(pixelWidth!=null && pixelHeight!=null && pixelWidth>0 && pixelHeight>0)pills+="${pixelWidth}×${pixelHeight}"
+    val sz=sizeSummary(members)
+    if(sz!="未选文件" && sz!="容量待定")pills+=sz
+    if(pills.size<3){
+        info.asSequence().map{it.second.trim()}.filter{it.isNotBlank() && it.length<=18 && it !in pills}.take(3-pills.size).forEach{pills+=it}
+    }
+    return pills.take(3)
+}

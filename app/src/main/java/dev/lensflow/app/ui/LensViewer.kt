@@ -11,24 +11,43 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.media.ExifInterface
 import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -92,7 +111,7 @@ private suspend fun tile(ctx:Context,uri:String,h:Header,v:ViewMap,s:IntSize):Ti
     }
 }
 
-@Composable private fun Stage(p:LensPhoto,rev:Long,look:Look,move:(Look)->Unit,modifier:Modifier=Modifier,tap:()->Unit={},flick:(Int)->Unit={},up:()->Unit={},down:()->Unit={},previous:LensPhoto?=null,next:LensPhoto?=null,allowPage:Boolean=true){
+@Composable private fun Stage(p:LensPhoto,rev:Long,look:Look,move:(Look)->Unit,modifier:Modifier=Modifier,tap:()->Unit={},flick:(Int)->Unit={},up:()->Unit={},down:()->Unit={},previous:LensPhoto?=null,next:LensPhoto?=null,allowPage:Boolean=true,interactive:Boolean=true){
     val ctx=LocalContext.current.applicationContext
     val blocked=availabilityLabel(p.members)
     val uri=if(blocked!=null)null else p.detailUri?:p.previewUri
@@ -124,8 +143,7 @@ private suspend fun tile(ctx:Context,uri:String,h:Header,v:ViewMap,s:IntSize):Ti
         }
     }
     DisposableEffect(p.id){onDispose{rebound?.cancel()}}
-    Box(modifier.background(Color(0xff0a0d0e)).onSizeChanged{size=it}
-        .semantics{contentDescription=p.name+"，"+p.previewLabel;customActions=listOf(CustomAccessibilityAction("显示或隐藏工具栏"){tapped();true})}
+    val gestureMod=if(!interactive) Modifier else Modifier
         .pointerInput(p.id,h,size){
             detectTapGestures(onTap={tapped()},onDoubleTap={pt->
                 val v=currentLook
@@ -177,90 +195,242 @@ private suspend fun tile(ctx:Context,uri:String,h:Header,v:ViewMap,s:IntSize):Ti
                     }
                 }else settle()
             }
-        }){
+        }
+    Box(modifier.background(Color(0xff08090c)).onSizeChanged{size=it}
+        .semantics{contentDescription=p.name+"，"+p.previewLabel;customActions=listOf(CustomAccessibilityAction("显示或隐藏工具栏"){tapped();true})}
+        .then(gestureMod)){
         if(allowPage && abs(slideX)>2f){
             val adjacent=if(slideX<0)next else previous
             if(adjacent!=null&&!adjacent.isVideo)ShotImage(adjacent,"$rev:"+adjacent.id,Modifier.fillMaxSize().graphicsLayer{translationX=slideX+if(slideX<0)size.width.toFloat() else -size.width.toFloat()},fit=true)
         }
         Box(Modifier.fillMaxSize().graphicsLayer{translationX=slideX;translationY=slideY}){
-        if(bitmap!=null && uri!=null){
-            Canvas(Modifier.fillMaxSize()){drawIntoCanvas { can->
-                val n=can.nativeCanvas;val paint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-                bitmap?.let{n.drawBitmap(it,null,map.orientedRect,paint)}
-                visible?.let{t->val save=n.save();n.concat(map.matrix());n.drawBitmap(t.bitmap,null,RectF(t.rect),paint);n.restoreToCount(save)}
-            }}
-        }else if(p.demoArt!=null){
-            Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){DemoLandscape(p.demoArt,Modifier.fillMaxWidth().aspectRatio(1.5f).graphicsLayer{scaleX=look.z;scaleY=look.z;translationX=(.5f-look.x)*size.width*look.z;translationY=(.5f-look.y)*size.height*look.z})}
-        }else Text(blocked?:if(uri==null)"暂无可用预览" else "正在读取或暂无可解码预览",Modifier.align(Alignment.Center),color=Color.LightGray,fontSize=14.sp) 
+            if(bitmap!=null && uri!=null){
+                Canvas(Modifier.fillMaxSize()){drawIntoCanvas { can->
+                    val n=can.nativeCanvas;val paint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                    bitmap?.let{n.drawBitmap(it,null,map.orientedRect,paint)}
+                    visible?.let{t->val save=n.save();n.concat(map.matrix());n.drawBitmap(t.bitmap,null,RectF(t.rect),paint);n.restoreToCount(save)}
+                }}
+            }else if(p.demoArt!=null){
+                Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){DemoLandscape(p.demoArt,Modifier.fillMaxWidth().aspectRatio(1.5f).graphicsLayer{scaleX=look.z;scaleY=look.z;translationX=(.5f-look.x)*size.width*look.z;translationY=(.5f-look.y)*size.height*look.z})}
+            }else Text(blocked?:if(uri==null)"暂无可用预览" else "正在读取或暂无可解码预览",Modifier.align(Alignment.Center),color=Color.LightGray,fontSize=14.sp)
         }
     }
 }
 
-@Composable internal fun PhotoViewer(p:LensPhoto,rev:Long,camera:Boolean,canDetail:Boolean,back:()->Unit,shift:(Int)->Unit,info:()->Unit,action:(ViewerAction)->Unit,canPlay:Boolean=true,index:Int=0,count:Int=1,previous:LensPhoto?=null,next:LensPhoto?=null,onRepair:()->Unit={}){
+@Composable internal fun PhotoViewer(
+    p:LensPhoto,rev:Long,camera:Boolean,canDetail:Boolean,back:()->Unit,shift:(Int)->Unit,info:()->Unit,action:(ViewerAction)->Unit,
+    canPlay:Boolean=true,index:Int=0,count:Int=1,previous:LensPhoto?=null,next:LensPhoto?=null,onRepair:()->Unit={},
+    items:List<LensPhoto> = emptyList(),onJump:(LensPhoto)->Unit={}
+){
     var shown by remember(p.isVideo){mutableStateOf(true)}
     val ctx=LocalContext.current
     val accessibility=ctx.getSystemService(Context.ACCESSIBILITY_SERVICE) as? android.view.accessibility.AccessibilityManager
     val alwaysShow=accessibility?.isTouchExplorationEnabled==true
     var look by remember(p.id,rev){mutableStateOf(Look())}
+    val chromeVisible=shown||alwaysShow||p.isVideo
+    val animMs=if(I.saver)0 else 180
+    val stripState=rememberLazyListState()
+    LaunchedEffect(index,items.size){
+        if(items.size>1 && index in items.indices){
+            stripState.animateScrollToItem((index-2).coerceAtLeast(0))
+        }
+    }
     CompositionLocalProvider(LocalInk provides palette(true,I.saver)){
-        Box(Modifier.fillMaxSize()){
-            if(p.isVideo) Column(Modifier.fillMaxSize().background(Color(0xff101012)).pointerInput(p.id){var x=0f;var y=0f;detectDragGestures(onDragStart={x=0f;y=0f},onDrag={ev,delta->x+=delta.x;y+=delta.y;ev.consume()},onDragEnd={if(abs(x)>size.width*.22f&&abs(x)>abs(y)*1.3f){if(x<0&&next!=null)shift(1)else if(x>0&&previous!=null)shift(-1)}else if(y>96.dp.toPx()&&abs(y)>abs(x)*1.4f)back()})}.padding(20.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
-                Glyph("play",I.accent,Modifier.size(44.dp))
-                Spacer(Modifier.height(12.dp));Text(p.name,color=I.fg,fontSize=16.sp,maxLines=2)
-                Text(SizeText(p.members.firstOrNull{it.format==Format.VIDEO}?.bytes),Modifier.padding(8.dp),color=I.sub)
-                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        Box(Modifier.fillMaxSize().background(Color(0xff08090c))){
+            if(p.isVideo) Column(
+                Modifier.fillMaxSize()
+                    .background(Brush.verticalGradient(listOf(Color(0xff14191f),Color(0xff08090c))))
+                    .pointerInput(p.id){var x=0f;var y=0f;detectDragGestures(onDragStart={x=0f;y=0f},onDrag={ev,delta->x+=delta.x;y+=delta.y;ev.consume()},onDragEnd={if(abs(x)>size.width*.22f&&abs(x)>abs(y)*1.3f){if(x<0&&next!=null)shift(1)else if(x>0&&previous!=null)shift(-1)}else if(y>96.dp.toPx()&&abs(y)>abs(x)*1.4f)back()})}.padding(24.dp),
+                horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center
+            ){
+                Glass(Modifier.size(84.dp),42){Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){Glyph("play",I.accent,Modifier.size(34.dp))}}
+                Spacer(Modifier.height(16.dp))
+                Text(p.name,color=I.fg,fontSize=17.sp,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
+                Text(SizeText(p.members.firstOrNull{it.format==Format.VIDEO}?.bytes),Modifier.padding(top=6.dp,bottom=18.dp),color=I.sub,fontSize=13.sp,style=TabularStyle)
+                Row(horizontalArrangement=Arrangement.spacedBy(10.dp)){
                     if(canPlay)videoActions(p).forEach{proxy->Act(if(proxy)"播放代理" else "播放原片",{action(if(proxy)ViewerAction.PROXY else ViewerAction.PLAY)},primary=proxy||!p.proxyAvailable)} else Act("保存后到本地播放",{action(ViewerAction.DOWNLOAD)},primary=true)
                 }
             }else Stage(p,rev,look,{look=it},Modifier.fillMaxSize(),{if(!alwaysShow)shown=!shown},shift,info,back,previous,next)
-            if(!camera&&p.members.any{it.availability==MediaAvailability.NEEDS_PERMISSION})Act("恢复文件读取授权",onRepair,modifier=Modifier.align(Alignment.Center).padding(top=96.dp))
-            if(shown||alwaysShow||p.isVideo){
-                Glass(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(8.dp),18){Row(verticalAlignment=Alignment.CenterVertically){
-                    IconAct("back","返回",back);Column(Modifier.weight(1f)){Text(dateTitle(p.date).takeIf{it!="日期未知"}?:p.name,color=I.fg,fontSize=16.sp,fontWeight=androidx.compose.ui.text.font.FontWeight.SemiBold,maxLines=1);Text((index+1).toString()+" / "+count+"  ·  "+p.previewLabel,color=I.sub,fontSize=12.sp,maxLines=1)};IconAct("info","文件信息",info)
-                }}
-                Column(Modifier.align(Alignment.BottomCenter).widthIn(max=530.dp).fillMaxWidth().padding(12.dp),horizontalAlignment=Alignment.CenterHorizontally){
-                    if(canDetail)Act("读取高清 JPEG",{action(ViewerAction.DETAIL)},modifier=Modifier.padding(bottom=6.dp))
-                    BoxWithConstraints(Modifier.fillMaxWidth()){
-                    val compact=maxWidth<335.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale>=1.3f
-                    Glass(radius=28){
-                        Row(Modifier.fillMaxWidth().padding(horizontal=5.dp,vertical=5.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(1.dp)){
-                            if(!compact)IconAct("back","上一张",{shift(-1)},Modifier.weight(1f),enabled=index>0,caption=true)
-                            if(camera)IconAct("download","保存",{action(ViewerAction.DOWNLOAD)},Modifier.weight(1f),caption=true)
-                            IconAct("heart","收藏",{action(ViewerAction.FAVORITE)},Modifier.weight(1f),selected=p.favorite,caption=true)
-                            IconAct("share","分享",{action(ViewerAction.SHARE)},Modifier.weight(1f),caption=true)
-                            Box(Modifier.weight(1f)){
-                                var more by remember { mutableStateOf(false) }
-                                IconAct("more","更多",{more=true},Modifier.fillMaxWidth(),caption=true)
-                                DropdownMenu(expanded=more,onDismissRequest={more=false}){
-                                    if(compact){DropdownMenuItem(text={Text("上一张")},enabled=index>0,onClick={more=false;shift(-1)});DropdownMenuItem(text={Text("下一张")},enabled=index+1<count,onClick={more=false;shift(1)})}
-                                    if(!p.isVideo)DropdownMenuItem(text={Text(if(look.z>1.01f)"适屏" else "放大")},onClick={more=false;look=if(look.z>1.01f)Look() else Look(2f)})
-                                    DropdownMenuItem(text={Text("删除文件")},enabled=p.members.any{it.deleteAllowed&&it.readable},onClick={more=false;action(ViewerAction.DELETE)})
-                                }
+
+            if(!camera&&p.members.any{it.availability==MediaAvailability.NEEDS_PERMISSION}){
+                Act("恢复文件读取授权",onRepair,primary=true,modifier=Modifier.align(Alignment.Center).padding(top=96.dp))
+            }
+
+            // Top floating glass header + live zoom indicator pill
+            AnimatedVisibility(
+                visible=chromeVisible,
+                enter=fadeIn(tween(animMs))+slideInVertically(tween(animMs)){-it/3},
+                exit=fadeOut(tween(animMs))+slideOutVertically(tween(animMs)){-it/3},
+                modifier=Modifier.align(Alignment.TopCenter).fillMaxWidth()
+            ){
+                Column(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=8.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                    Glass(Modifier.fillMaxWidth(),24){
+                        Row(Modifier.padding(horizontal=4.dp,vertical=2.dp),verticalAlignment=Alignment.CenterVertically){
+                            IconAct("back","返回",back)
+                            Column(Modifier.weight(1f).padding(horizontal=4.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                                Text(dateTitle(p.date).takeIf{it!="日期未知"}?:p.name,color=I.fg,fontSize=15.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
+                                Text("${index+1} / $count  ·  ${p.previewLabel}",color=I.sub,fontSize=12.sp,maxLines=1,style=TabularStyle)
                             }
-                            if(!compact)IconAct("next","下一张",{shift(1)},Modifier.weight(1f),enabled=index+1<count,caption=true)
+                            IconAct("info","文件信息",info)
                         }
                     }
+                    if(!p.isVideo && look.z>1.05f){
+                        Spacer(Modifier.height(8.dp))
+                        Glass(Modifier.clickable(role=Role.Button){look=Look()},20){
+                            Text(String.format(java.util.Locale.ROOT,"%.1f×  ·  点按复位",look.z),Modifier.padding(horizontal=14.dp,vertical=6.dp),color=I.accent,fontSize=12.sp,fontWeight=FontWeight.SemiBold,style=TabularStyle)
+                        }
                     }
                 }
             }
-        }
-    }
-}
-@Composable internal fun ComparePage(ps:List<LensPhoto>,rev:Long,back:()->Unit){
-    var linked by remember{mutableStateOf(true)}
-    var a by remember(ps.map{it.id}){mutableStateOf(Look())}; var b by remember(ps.map{it.id}){mutableStateOf(Look())}
-    Column(Modifier.fillMaxSize().background(Color(0xff0a0d0e))){
-        CompositionLocalProvider(LocalInk provides palette(true,I.saver)){
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){IconAct("back","返回",back);Text("二图对比",Modifier.weight(1f),color=I.fg);Chip(if(linked)"联动" else "独立",linked){linked=!linked;if(linked)b=a};Chip("复位",false){a=Look();b=Look()}}
-            if(ps.size==2)BoxWithConstraints(Modifier.fillMaxSize()){
-                val pane:@Composable (Int,Modifier)->Unit={index,mod->
-                    val p=ps[index]
-                    Box(mod){Stage(p,rev,if(index==0)a else b,{pos->if(index==0||linked)a=pos;if(index==1||linked)b=pos},Modifier.fillMaxSize(),allowPage=false)
-                        Text(p.name+" · "+p.previewLabel,Modifier.align(Alignment.BottomStart).background(Color.Black.copy(alpha=.68f)).padding(5.dp),fontSize=11.sp,color=Color.White)}
+
+            // Bottom floating metadata pills, filmstrip scrubber and Liquid Glass action dock
+            AnimatedVisibility(
+                visible=chromeVisible,
+                enter=fadeIn(tween(animMs))+slideInVertically(tween(animMs)){it/3},
+                exit=fadeOut(tween(animMs))+slideOutVertically(tween(animMs)){it/3},
+                modifier=Modifier.align(Alignment.BottomCenter).widthIn(max=540.dp).fillMaxWidth()
+            ){
+                Column(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=10.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(8.dp)){
+                    if(canDetail) Act("读取高清 JPEG",{action(ViewerAction.DETAIL)},primary=true)
+                    val pills=remember(p){p.quickMetaPills()}
+                    if(pills.isNotEmpty()){
+                        Row(
+                            Modifier.clip(CircleShape).background(Color.Black.copy(alpha=.52f)).border(0.5.dp,Color.White.copy(alpha=.16f),CircleShape).clickable(role=Role.Button,onClick=info).padding(horizontal=12.dp,vertical=5.dp),
+                            horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically
+                        ){
+                            pills.forEachIndexed{i,label->
+                                if(i>0)Text("·",color=I.sub.copy(alpha=.6f),fontSize=11.sp)
+                                Text(label,color=I.fg.copy(alpha=.92f),fontSize=11.sp,fontWeight=FontWeight.Medium,style=TabularStyle,maxLines=1)
+                            }
+                        }
+                    }
+                    if(items.size>1){
+                        LazyRow(
+                            state=stripState,
+                            modifier=Modifier.fillMaxWidth().height(44.dp),
+                            horizontalArrangement=Arrangement.spacedBy(5.dp,Alignment.CenterHorizontally),
+                            contentPadding=PaddingValues(horizontal=12.dp),
+                            verticalAlignment=Alignment.CenterVertically
+                        ){
+                            itemsIndexed(items,key={_,item->"strip:"+item.id}){idx,item->
+                                val current=idx==index
+                                Box(
+                                    Modifier
+                                        .size(width=if(current)44.dp else 36.dp,height=if(current)42.dp else 34.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .border(if(current)2.dp else 0.5.dp,if(current)I.accent else Color.White.copy(alpha=.2f),RoundedCornerShape(6.dp))
+                                        .clickable{if(!current)onJump(item)}
+                                ){
+                                    if(!item.isVideo) ShotImage(item,"$rev:"+item.id,Modifier.fillMaxSize())
+                                    else Box(Modifier.fillMaxSize().background(Color(0xff232a33)),contentAlignment=Alignment.Center){Glyph("play",Color.White,Modifier.size(14.dp))}
+                                }
+                            }
+                        }
+                    }
+                    BoxWithConstraints(Modifier.fillMaxWidth()){
+                        val compact=maxWidth<335.dp || LocalDensity.current.fontScale>=1.3f
+                        Glass(radius=30){
+                            Row(Modifier.fillMaxWidth().padding(horizontal=6.dp,vertical=5.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(2.dp)){
+                                if(!compact)IconAct("back","上一张",{shift(-1)},Modifier.weight(1f),enabled=index>0,caption=true)
+                                if(camera)IconAct("download","保存",{action(ViewerAction.DOWNLOAD)},Modifier.weight(1f),caption=true)
+                                IconAct("heart","收藏",{action(ViewerAction.FAVORITE)},Modifier.weight(1f),selected=p.favorite,caption=true)
+                                IconAct("share","分享",{action(ViewerAction.SHARE)},Modifier.weight(1f),caption=true)
+                                Box(Modifier.weight(1f)){
+                                    var more by remember { mutableStateOf(false) }
+                                    IconAct("more","更多",{more=true},Modifier.fillMaxWidth(),caption=true)
+                                    DropdownMenu(expanded=more,onDismissRequest={more=false}){
+                                        if(compact){
+                                            DropdownMenuItem(text={Text("上一张")},enabled=index>0,onClick={more=false;shift(-1)})
+                                            DropdownMenuItem(text={Text("下一张")},enabled=index+1<count,onClick={more=false;shift(1)})
+                                        }
+                                        if(!p.isVideo){
+                                            DropdownMenuItem(text={Text(if(look.z>1.01f)"恢复适屏 (1×)" else "放大查看 (2×)")},onClick={more=false;look=if(look.z>1.01f)Look() else Look(2f)})
+                                            DropdownMenuItem(text={Text("放大细节 (4×)")},onClick={more=false;look=Look(4f)})
+                                        }
+                                        DropdownMenuItem(text={Text("文件信息")},onClick={more=false;info()})
+                                        DropdownMenuItem(text={Text("删除文件")},enabled=p.members.any{it.deleteAllowed&&it.readable},onClick={more=false;action(ViewerAction.DELETE)})
+                                    }
+                                }
+                                if(!compact)IconAct("next","下一张",{shift(1)},Modifier.weight(1f),enabled=index+1<count,caption=true)
+                            }
+                        }
+                    }
                 }
-                if(maxWidth>maxHeight) Row{pane(0,Modifier.weight(1f).fillMaxHeight());pane(1,Modifier.weight(1f).fillMaxHeight())}
-                else Column{pane(0,Modifier.weight(1f).fillMaxWidth());pane(1,Modifier.weight(1f).fillMaxWidth())}
             }
         }
     }
 }
 
+@Composable internal fun ComparePage(ps:List<LensPhoto>,rev:Long,back:()->Unit){
+    var linked by remember{mutableStateOf(true)}
+    var splitMode by remember{mutableStateOf(false)}
+    var splitFraction by remember(ps.map{it.id}){mutableFloatStateOf(0.5f)}
+    var a by remember(ps.map{it.id}){mutableStateOf(Look())}
+    var b by remember(ps.map{it.id}){mutableStateOf(Look())}
+    CompositionLocalProvider(LocalInk provides palette(true,I.saver)){
+        Column(Modifier.fillMaxSize().background(Color(0xff08090c))){
+            Glass(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=8.dp),24){
+                Row(Modifier.fillMaxWidth().padding(horizontal=4.dp,vertical=2.dp),verticalAlignment=Alignment.CenterVertically){
+                    IconAct("back","返回",back)
+                    Column(Modifier.weight(1f).padding(horizontal=4.dp)){
+                        Text("二图对比",color=I.fg,fontSize=15.sp,fontWeight=FontWeight.SemiBold,maxLines=1)
+                        Text(if(splitMode)"卷帘模式 · 左右拖动中线" else if(linked)"并排模式 · 联动缩放" else "并排模式 · 独立缩放",color=I.sub,fontSize=11.sp,maxLines=1)
+                    }
+                    Chip(if(splitMode)"卷帘" else "并排",splitMode){splitMode=!splitMode;if(splitMode){linked=true;b=a}}
+                    if(!splitMode) Chip(if(linked)"联动" else "独立",linked){linked=!linked;if(linked)b=a}
+                    Chip("复位",false){a=Look();b=Look();splitFraction=0.5f}
+                }
+            }
+            if(ps.size==2) BoxWithConstraints(Modifier.fillMaxSize()){
+                if(splitMode){
+                    var boxWidth by remember{mutableFloatStateOf(1f)}
+                    Box(Modifier.fillMaxSize().onSizeChanged{boxWidth=it.width.coerceAtLeast(1).toFloat()}){
+                        // Left / base photo (A)
+                        Stage(ps[0],rev,a,{pos->a=pos;b=pos},Modifier.fillMaxSize(),allowPage=false)
+                        // Right / overlaid photo (B) clipped to right of splitFraction
+                        Box(Modifier.fillMaxSize().drawWithContent{
+                            clipRect(left=size.width*splitFraction){this@drawWithContent.drawContent()}
+                        }){
+                            Stage(ps[1],rev,a,{},Modifier.fillMaxSize(),allowPage=false,interactive=false)
+                        }
+                        // Draggable split divider line + circular Apple-style handle
+                        val lineX=with(LocalDensity.current){(boxWidth*splitFraction).toDp()}
+                        Box(
+                            Modifier
+                                .offset(x=(lineX-22.dp).coerceAtLeast(0.dp))
+                                .width(44.dp)
+                                .fillMaxHeight()
+                                .pointerInput(Unit){
+                                    detectHorizontalDragGestures{change,dragAmount->
+                                        change.consume()
+                                        splitFraction=(splitFraction+dragAmount/boxWidth).coerceIn(0.06f,0.94f)
+                                    }
+                                },
+                            contentAlignment=Alignment.Center
+                        ){
+                            Box(Modifier.width(2.dp).fillMaxHeight().background(Color.White.copy(alpha=.88f)))
+                            Glass(Modifier.size(38.dp),19){
+                                Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
+                                    Glyph("split",I.accent,Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                        // Left & Right caption badges
+                        Text("左 · ${ps[0].name}",Modifier.align(Alignment.BottomStart).padding(10.dp).clip(CircleShape).background(Color.Black.copy(alpha=.68f)).padding(horizontal=10.dp,vertical=5.dp),fontSize=11.sp,color=Color.White,maxLines=1)
+                        Text("右 · ${ps[1].name}",Modifier.align(Alignment.BottomEnd).padding(10.dp).clip(CircleShape).background(Color.Black.copy(alpha=.68f)).padding(horizontal=10.dp,vertical=5.dp),fontSize=11.sp,color=Color.White,maxLines=1)
+                    }
+                }else{
+                    val pane:@Composable (Int,Modifier)->Unit={index,mod->
+                        val p=ps[index]
+                        Box(mod){
+                            Stage(p,rev,if(index==0)a else b,{pos->if(index==0||linked)a=pos;if(index==1||linked)b=pos},Modifier.fillMaxSize(),allowPage=false)
+                            Text(p.name+" · "+p.previewLabel,Modifier.align(Alignment.BottomStart).padding(8.dp).clip(CircleShape).background(Color.Black.copy(alpha=.68f)).padding(horizontal=10.dp,vertical=5.dp),fontSize=11.sp,color=Color.White,maxLines=1)
+                        }
+                    }
+                    if(maxWidth>maxHeight) Row(horizontalArrangement=Arrangement.spacedBy(2.dp)){pane(0,Modifier.weight(1f).fillMaxHeight());pane(1,Modifier.weight(1f).fillMaxHeight())}
+                    else Column(verticalArrangement=Arrangement.spacedBy(2.dp)){pane(0,Modifier.weight(1f).fillMaxWidth());pane(1,Modifier.weight(1f).fillMaxWidth())}
+                }
+            }
+        }
+    }
+}
