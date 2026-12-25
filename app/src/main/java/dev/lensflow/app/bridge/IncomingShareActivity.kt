@@ -28,7 +28,7 @@ class IncomingShareActivity:Activity(){
         title="导入到 LensFlow"
         output=TextView(this).apply{textSize=18f;setPadding(42,64,42,32)}
         resultsButton=Button(this).apply{text="查看本批结果";isEnabled=false;setOnClickListener{
-            startActivity(Intent(this@IncomingShareActivity,dev.lensflow.app.MainActivity::class.java).setAction("dev.lensflow.VIEW_IMPORTED_BATCH").putStringArrayListExtra("receipt_ids",ArrayList(savedIds)));finish()}}
+            startActivity(Intent(this@IncomingShareActivity,dev.lensflow.app.MainActivity::class.java).setAction("dev.lensflow.VIEW_IMPORTED_BATCH").putExtra("ticket",dev.lensflow.app.ImportedBatchTicket.issue(savedIds)));finish()}}
         val stop=Button(this).apply{text="返回";setOnClickListener{cancelled.set(true);finish()}}
         setContentView(LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;addView(output);addView(resultsButton);addView(stop)})
         if(saved?.getBoolean("started")==true){output.text="上次导入已中断。已保存文件将保留，请在本地相册核对。";return}
