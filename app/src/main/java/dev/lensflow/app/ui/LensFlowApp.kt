@@ -145,7 +145,9 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
     val rev=if(src==Source.CAMERA)m.cameraRevision else m.localRevision
     val photos=if(src==Source.CAMERA)m.camera else m.local
     val scopedPhotos=remember(photos,activeBatch,src){ if(src==Source.LOCAL&&activeBatch!=null)photos.mapNotNull{p->val ms=p.members.filter{it.id in activeBatch!!.memberIds};if(ms.isEmpty())null else p.copy(members=ms)} else photos }
-    val list=remember(scopedPhotos,filter,query,reverse){scopedPhotos.filterPhotos(filter,query,reverse)}
+    val collectionIds=if(filter==Filter.PICKS&&src==Source.LOCAL)m.pickCollectionIds else emptySet()
+    val burstIds=if(filter==Filter.BURST&&m.burstSource==src)m.burstCandidateIds else emptySet()
+    val list=remember(scopedPhotos,filter,query,reverse,collectionIds,burstIds){scopedPhotos.filterPhotos(filter,query,reverse,collectionIds,burstIds)}
     val visibleById=remember(list){list.associateBy{it.id}}
     val selected=remember(list,pickedMembers){visiblePickedIds(list,pickedMembers)}
     val frozenCount=remember(pickedMembers){pickedMembers.values.sumOf{it.size}}
@@ -177,8 +179,8 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
     fun clearSel(){pickedMembers=emptyMap();selecting=false;compare=false;batchMore=false}
     fun switchDevice(f:CameraFamily){deviceMenu=false;pendingDevice=null;send(LensAction.ChooseCamera(f))}
     fun goto(t:Tab){if(t==tab)return
-        if(tab==Tab.CAMERA){cameraFilter=filter;cameraQuery=query;cameraReverse=reverse}
-        if(tab==Tab.LOCAL){localFilter=filter;localQuery=query;localReverse=reverse}
+        if(tab==Tab.CAMERA){cameraFilter=if(filter==Filter.BURST)Filter.ALL else filter;cameraQuery=query;cameraReverse=reverse}
+        if(tab==Tab.LOCAL){localFilter=if(filter==Filter.BURST)Filter.ALL else filter;localQuery=query;localReverse=reverse}
         tab=t;filter=if(t==Tab.LOCAL)localFilter else cameraFilter;query=if(t==Tab.LOCAL)localQuery else cameraQuery;reverse=if(t==Tab.LOCAL)localReverse else cameraReverse
         searchOpen=false;keyboard?.hide();viewer=null;activeBatch=null;clearSel();dismiss()
     }
@@ -196,6 +198,18 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
     }
     fun leave(){when{dateMenu->dateMenu=false;sheet!=null->dismiss();compare->compare=false;viewer!=null->viewer=null;searchOpen->stopSearch();selecting->clearSel();activeBatch!=null->closeBatch();tab!=Tab.CAMERA->goto(Tab.CAMERA)}}
     fun open(p:LensPhoto){viewer=p.id;send(LensAction.Open(src,p.id))}
+    fun openBurst(){
+        if(m.burstSource!=src||m.burstCandidateIds.isEmpty())return
+        activeBatch=null;batchReturn=null;viewer=null;clearSel();dismiss();filter=Filter.BURST;query="";searchOpen=false
+        scope.launch{withFrameNanos{};if(activeGrid.layoutInfo.totalItemsCount>0)activeGrid.scrollToItem(0)}
+    }
+    fun pickCollection(add:Boolean){
+        if(src!=Source.LOCAL)return
+        val ids=members.map{it.id}.distinct().filter{(it in m.pickCollectionIds)!=add}
+        if(ids.size>200){hint="每次最多处理200个原件";return}
+        if(ids.isNotEmpty())send(LensAction.SetPickCollection(ids,add))
+        if(filter==Filter.PICKS&&!add){viewer=null;clearSel()}
+    }
     fun shift(delta:Int){val i=list.indexOfFirst{it.id==viewer};list.getOrNull(i+delta)?.let(::open)}
     fun changeRange(ids:Set<String>,wanted:Boolean){selecting=true;val subset=ids.mapNotNull{visibleById[it]};pickedMembers=changeVisibleSelection(pickedMembers,subset,if(wanted)ids else emptySet())}
     fun toggle(p:LensPhoto){changeRange(setOf(p.id),p.id !in selected)}
@@ -327,6 +341,10 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
                                 IconAct("more","更多",{batchMore=true},Modifier.fillMaxWidth(),caption=true,enabled=selected.isNotEmpty())
                                 DropdownMenu(expanded=batchMore,onDismissRequest={batchMore=false}){
                                     DropdownMenuItem(text={Text("两图对比")},enabled=selected.size==2&&photos.filter{it.id in selected}.none{it.isVideo},onClick={batchMore=false;ViewerAction.COMPARE.action()})
+                                    if(src==Source.LOCAL){
+                                        DropdownMenuItem(text={Text("加入待挑选")},enabled=members.any{it.id !in m.pickCollectionIds},onClick={batchMore=false;pickCollection(true)})
+                                        DropdownMenuItem(text={Text("移出待挑选")},enabled=members.any{it.id in m.pickCollectionIds},onClick={batchMore=false;pickCollection(false)})
+                                    }
                                     DropdownMenuItem(text={Text("删除文件")},enabled=selected.isNotEmpty()&&(src==Source.LOCAL||members.any{it.deleteAllowed}),onClick={batchMore=false;ViewerAction.DELETE.action()})
                                 }
                             }
@@ -362,7 +380,7 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
         }
         m.playback?.let{item->key(item){PlaybackDialog(item){send(LensAction.ClosePlayback)}}}
         sheet?.let { panel ->
-            LensSheet(panel,m,src,rev,members,focus,query,reverse,filter,{q,r,f->query=q;reverse=r;filter=f},{dismiss()},{finishSheet(true)},send,{goto(Tab.LOCAL)})
+            LensSheet(panel,m,src,rev,members,focus,query,reverse,filter,{q,r,f->query=q;reverse=r;filter=f},{dismiss()},{finishSheet(true)},send,{goto(Tab.LOCAL)},onBurst=::openBurst,onPick=::pickCollection)
         }
     }
 }

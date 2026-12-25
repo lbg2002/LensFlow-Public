@@ -64,8 +64,16 @@ import androidx.compose.ui.unit.*
 @Composable private fun Group(title:String,rows:List<Triple<String,String,()->Unit>>){
     Micro(title,Modifier.padding(bottom=6.dp));SolidPanel(Modifier.fillMaxWidth(),18){
         Column{rows.forEachIndexed{i,(label,value,doIt)->
-            Row(Modifier.fillMaxWidth().clickable(role=Role.Button,onClick=doIt).heightIn(min=52.dp).padding(horizontal=14.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically){
-                Text(label,Modifier.weight(1f),color=I.fg,fontSize=16.sp);Text(value,Modifier.widthIn(max=150.dp),color=I.sub,fontSize=13.sp,maxLines=2);Spacer(Modifier.width(6.dp));Glyph("next",I.sub,Modifier.size(14.dp))
+            BoxWithConstraints(Modifier.fillMaxWidth().clickable(role=Role.Button,onClick=doIt).heightIn(min=52.dp).padding(horizontal=14.dp,vertical=10.dp),contentAlignment=Alignment.CenterStart){
+                val stacked=androidx.compose.ui.platform.LocalDensity.current.fontScale>=1.5f&&maxWidth<420.dp
+                if(stacked){
+                    Column(Modifier.fillMaxWidth()){
+                        Row(verticalAlignment=Alignment.CenterVertically){Text(label,Modifier.weight(1f),color=I.fg,fontSize=16.sp);Glyph("next",I.sub,Modifier.size(14.dp))}
+                        Text(value,Modifier.fillMaxWidth().padding(top=4.dp),color=I.sub,fontSize=13.sp,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,maxLines=3)
+                    }
+                }else Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                    Text(label,Modifier.weight(1f),color=I.fg,fontSize=16.sp);Text(value,Modifier.widthIn(max=150.dp),color=I.sub,fontSize=13.sp,maxLines=2,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis);Spacer(Modifier.width(6.dp));Glyph("next",I.sub,Modifier.size(14.dp))
+                }
             }
             if(i<rows.lastIndex)HorizontalDivider(color=I.line.copy(alpha=.55f))
         }}
@@ -77,7 +85,7 @@ private fun glassLabel(t:GlassChoice)=if(t==GlassChoice.SAVER)"降低透明度" 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun LensSheet(
     sheet:Sheet,m:LensScreenState,src:Source,revision:Long,members:List<LensMember>,photo:LensPhoto?,
-    query:String,reverse:Boolean,filter:Filter,applyFilter:(String,Boolean,Filter)->Unit,dismiss:()->Unit,submittedClose:()->Unit,send:(LensAction)->Unit,openLocal:()->Unit
+    query:String,reverse:Boolean,filter:Filter,applyFilter:(String,Boolean,Filter)->Unit,dismiss:()->Unit,submittedClose:()->Unit,send:(LensAction)->Unit,openLocal:()->Unit,onBurst:()->Unit={},onPick:(Boolean)->Unit={}
 ){
     val title=when(sheet){
         Sheet.CONNECTION->if(m.cameraFamily==CameraFamily.INSTA_ACE_PRO)"素材来源" else "相机连接"; Sheet.FILTER->"查找素材";Sheet.TASKS->"传输任务";Sheet.SHARE->"交给其他应用"
@@ -152,6 +160,11 @@ private fun glassLabel(t:GlassChoice)=if(t==GlassChoice.SAVER)"降低透明度" 
                         Row{if(j.canCancel)Chip("取消",false){send(LensAction.TransferCommand(j.id,false))};if(j.canRetry)Chip("重试",false){send(LensAction.TransferCommand(j.id,true))};if(j.canReconcile)Chip("核对保存结果",false){send(LensAction.ReconcileTransfers)}}
                     }
                     Pages(page,m.transfers.size,20){page=it}
+                    if(m.transfers.any{it.canReconcile}&&!m.transfers.any{it.canCancel}&&!m.connection.busy){
+                        HorizontalDivider(color=I.line)
+                        Act("清理已确认未发布的私有暂存",{send(LensAction.DiscardInterruptedPrivateStages)},modifier=Modifier.fillMaxWidth())
+                        Body("不会删除相机、本地原件或可能已发布的文件。需再次确认。")
+                    }
                 }
                 Sheet.INFO->{
                     if(photo!=null){
@@ -168,6 +181,24 @@ private fun glassLabel(t:GlassChoice)=if(t==GlassChoice.SAVER)"降低透明度" 
                             if(confirmPair)AlertDialog(onDismissRequest={confirmPair=false},title={Text("确认同次拍摄？")},text={Text(first.name+" 与 "+candidate.name+"。仅建立成员关系，不移动或覆盖原件。")},dismissButton={TextButton(onClick={confirmPair=false}){Text("取消")}},confirmButton={TextButton(onClick={send(LensAction.ConfirmPair(first.id,candidate.id));confirmPair=false;dismiss()}){Text("确认配对")}})
                         }
                         if(photo.members.size>1)Act("拆分配对",{send(LensAction.SplitPair(photo.members.first().id));dismiss()})
+                        if(src==Source.LOCAL){
+                            val n=photo.members.count{it.id in m.pickCollectionIds}
+                            Body("待挑选 · $n / ${photo.members.size} 个原件")
+                            if(n<photo.members.size)Act("加入待挑选",{onPick(true)},modifier=Modifier.fillMaxWidth())
+                            if(n>0)Act("移出待挑选",{onPick(false);dismiss()},modifier=Modifier.fillMaxWidth())
+                        }
+                        var burstRequested by remember(src,photo.id){mutableStateOf(false)}
+                        if(photo.members.any{it.format==Format.JPEG&&it.readable}){
+                            Act(if(burstRequested&&m.burstLoading&&m.burstSource==src)"查找中…" else "查找连拍候选",{burstRequested=true;send(LensAction.FindBurstCandidates(src,photo.id))},enabled=!(burstRequested&&m.burstLoading&&m.burstSource==src),modifier=Modifier.fillMaxWidth())
+                        }
+                        if(burstRequested&&m.burstSource==src){
+                            if(m.burstLoading)Body("仅检查可信拍摄时间与来源，不自动选择。")
+                            else{
+                                m.burstMessage?.let{Body(it)}
+                                val candidateIds=if(photo.members.any{it.id in m.burstCandidateIds})m.burstCandidateIds else emptySet()
+                                if(candidateIds.size>1)Act("查看候选图库 · ${candidateIds.size} 个原件",onBurst,primary=true,modifier=Modifier.fillMaxWidth())
+                            }
+                        }
                         photo.members.forEach{Body(it.name+" · "+SizeText(it.bytes)+" · "+if(it.verifiedBackup)"备份已核验" else if(it.saved)"已保存，未独立核验" else if(it.possibleSaved)"可能已保存，需核验" else "未核验备份")}
                     }
                 }

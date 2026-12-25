@@ -6,7 +6,7 @@ enum class Source { CAMERA, LOCAL }
 enum class ThemeChoice { SYSTEM, LIGHT, DARK }
 enum class GlassChoice { AUTO, PREMIUM, BALANCED, SAVER }
 enum class Tab { CAMERA, LOCAL, SETTINGS }
-enum class Filter { ALL, PHOTOS, VIDEOS, RAW, JPEG, SAVED, UNSAVED, STARS, IMPORTS, RESULTS, DOWNLOADS }
+enum class Filter { ALL, PHOTOS, VIDEOS, RAW, JPEG, SAVED, UNSAVED, STARS, IMPORTS, RESULTS, DOWNLOADS, PICKS, BURST }
 enum class LocalOrigin { CAMERA_DOWNLOAD, IMPORT, DERIVATIVE, UNKNOWN }
 enum class Format { JPEG, RAW, OTHER, VIDEO }
 enum class MediaAvailability { AVAILABLE,CHECKING,NEEDS_PERMISSION,CHANGED }
@@ -103,7 +103,7 @@ sealed interface LensAction {
 }
 
 /** Pure helpers used by UI and JVM tests. Dangerous actions only accept live members and a current review. */
-fun List<LensPhoto>.filterPhotos(filter:Filter,query:String,reverse:Boolean):List<LensPhoto> {
+fun List<LensPhoto>.filterPhotos(filter:Filter,query:String,reverse:Boolean,collectionIds:Set<String> = emptySet(),burstIds:Set<String> = emptySet()):List<LensPhoto> {
     val q=query.trim()
     val hits=mapNotNull { shot ->
         if ((filter==Filter.STARS && !shot.favorite) ||
@@ -121,6 +121,8 @@ fun List<LensPhoto>.filterPhotos(filter:Filter,query:String,reverse:Boolean):Lis
             Filter.JPEG -> member.format==Format.JPEG
             Filter.UNSAVED -> !member.saved
             Filter.SAVED -> member.saved
+            Filter.PICKS -> member.id in collectionIds
+            Filter.BURST -> member.id in burstIds
             else -> true
         }}
         if(visible.isEmpty()) null else if(visible.size==shot.members.size) shot else shot.copy(members=visible)
@@ -203,12 +205,12 @@ internal fun LensScreenState.aceMayConnectWifi():Boolean =
 internal fun filterTitle(f:Filter):String = when(f){
     Filter.ALL->"全部"; Filter.PHOTOS->"照片"; Filter.VIDEOS->"视频"; Filter.RAW->"RAW"; Filter.JPEG->"JPEG"
     Filter.SAVED->"已保存"; Filter.UNSAVED->"未保存"; Filter.STARS->"收藏"; Filter.IMPORTS->"导入"
-    Filter.RESULTS->"处理结果"; Filter.DOWNLOADS->"相机下载"
+    Filter.RESULTS->"处理结果"; Filter.DOWNLOADS->"相机下载"; Filter.PICKS->"待挑选"; Filter.BURST->"连拍候选"
 }
 internal fun availableFilters(source:Source,family:CameraFamily):List<Filter> =
     listOf(Filter.ALL)+(if(source==Source.LOCAL||family==CameraFamily.INSTA_ACE_PRO)listOf(Filter.PHOTOS,Filter.VIDEOS)else emptyList())+
     listOf(Filter.RAW,Filter.JPEG,Filter.STARS)+(if(source==Source.CAMERA)listOf(Filter.SAVED,Filter.UNSAVED)else emptyList())+
-    (if(source==Source.LOCAL)listOf(Filter.DOWNLOADS,Filter.IMPORTS,Filter.RESULTS)else emptyList())
+    (if(source==Source.LOCAL)listOf(Filter.PICKS,Filter.DOWNLOADS,Filter.IMPORTS,Filter.RESULTS)else emptyList())
 
 /** Do not silently re-copy saved files when a wireless source requires local sharing. */
 internal fun originalsToSave(selected:List<LensMember>):List<LensMember> = selected.filterNot{it.saved}
