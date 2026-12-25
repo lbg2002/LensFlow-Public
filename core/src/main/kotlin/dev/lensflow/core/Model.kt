@@ -115,10 +115,11 @@ fun weakMediaHint(vararg fields:String?):String {
     fields.forEach { field ->
         val bytes=field?.toByteArray(Charsets.UTF_8)
         val len=bytes?.size?:-1
-        hash.update(java.nio.ByteBuffer.allocate(4).putInt(len).array())
+        hash.update((len ushr 24).toByte());hash.update((len ushr 16).toByte())
+        hash.update((len ushr 8).toByte());hash.update(len.toByte())
         if(bytes!=null)hash.update(bytes)
     }
-    return hash.digest().joinToString(""){"%02x".format(Locale.ROOT,it.toInt() and 255)}
+    return hash.digest().hex()
 }
 
 /** Generation-safe partial scans. Until finish(), missing rows remain visible as cached entries. */
