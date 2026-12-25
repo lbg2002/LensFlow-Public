@@ -61,7 +61,7 @@ class PhotoPublisher(context:Context) {
         worker(); synchronized(activeJobs) { if(id in activeJobs) return false
             val uuid=runCatching{UUID.fromString(id).toString()}.getOrNull()?:return false
             val j=ledger.get(uuid)?:return false
-            if(j.optString("state") !in setOf("FILE_STAGING","STAGED","FAILED")) return false
+            if(j.optString("state") !in setOf("FILE_STAGING","STAGED") || j.optString("uri").isNotBlank()) return false
             val f=File(stages,"$uuid.part"); if(f.exists()&&!f.delete()) return false
             write(j,"FAILED");return true
         }
