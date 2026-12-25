@@ -1061,6 +1061,16 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         LensAction.ClearStatus->state=state.copy(status=null)
     };if(e is LensAction.Theme||e is LensAction.Glass||e is LensAction.Columns||e is LensAction.PresetList||e is LensAction.SetDefaultTarget)state=state.copy(settings=settings())
     }catch(ex:Exception){say(ex.message?.take(200)?:"操作未完成")}}
+    /** Style only LensFlow-owned confirmation dialogs. OS permission/settings/installer screens
+     * continue to use the platform UI and unchanged security flow. */
+    private fun updateDialogBuilder():AlertDialog.Builder {
+        val dark=when(state.settings.theme){
+            ThemeChoice.DARK->true
+            ThemeChoice.LIGHT->false
+            ThemeChoice.SYSTEM->(act.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK)==android.content.res.Configuration.UI_MODE_NIGHT_YES
+        }
+        return AlertDialog.Builder(act,if(dark)R.style.LensUpdateDialogDark else R.style.LensUpdateDialogLight)
+    }
     private var checkingRelease=false
     private var downloadCancel:AtomicBoolean?=null
     private fun checkRelease(){
@@ -1072,7 +1082,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
             ReleaseEdition.PUBLIC->"仅检查并下载公版发行包。"
             null->"此安装不支持联网下载，请选择同签名本地 APK。"
         }+" 预览版不会自动下载。"
-        val dialog=AlertDialog.Builder(act).setTitle("检查软件更新")
+        val dialog=updateDialogBuilder().setTitle("检查软件更新")
             .setMessage(heading+options+"\n正在核对发布记录。")
             .setNeutralButton("官方发布页"){_,_->runCatching{
                 act.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(ReleaseUpdates.PAGE)).addCategory(Intent.CATEGORY_BROWSABLE))
@@ -1102,7 +1112,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         val edition=ReleaseAssetRules.edition(BuildConfig.PRIVATE_CAMERA_EDITION,app.packageName)
         if(!ReleaseAssetRules.validFor(asset,edition)||downloadCancel!=null||act.isFinishing||act.isDestroyed)return
         val cancelled=AtomicBoolean(false);downloadCancel=cancelled
-        val dialog=AlertDialog.Builder(act).setTitle("下载${if(edition==ReleaseEdition.FULL)"完整版" else "公版"}更新 ${asset.tag}")
+        val dialog=updateDialogBuilder().setTitle("下载${if(edition==ReleaseEdition.FULL)"完整版" else "公版"}更新 ${asset.tag}")
             .setMessage("正在等待下载…").setNegativeButton("取消"){_,_->cancelled.set(true)}
             .setOnCancelListener{cancelled.set(true)}.show()
         val updates=LocalApkUpdates(app)
@@ -1127,13 +1137,13 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     private fun confirmUpdate(updates:LocalApkUpdates,selected:UpdateCandidate,downloaded:Boolean){
         if(act.isFinishing||act.isDestroyed){work{updates.discard(selected)};return}
         val msg="同包名、同签名、版本递增：${selected.versionName}（${selected.versionCode}）。"+(if(downloaded)"已验证官方资产 SHA-256 与完整大小。" else "已检查本地 APK。")+"最终由 Android 系统确认安装。"
-        val dialog=AlertDialog.Builder(act).setTitle("核对更新包").setMessage(msg)
+        val dialog=updateDialogBuilder().setTitle("核对更新包").setMessage(msg)
             .setNegativeButton("取消"){_,_->work{updates.discard(selected)}}.setOnCancelListener{work{updates.discard(selected)}}
             .setPositiveButton("交给系统安装器",null).show()
         val install=dialog.getButton(AlertDialog.BUTTON_POSITIVE)
         install.setOnClickListener{
             if(!updates.canRequestInstall()){
-                AlertDialog.Builder(act).setTitle("需要系统安装授权")
+                updateDialogBuilder().setTitle("需要系统安装授权")
                     .setMessage("请在系统设置中允许 LensFlow 请求安装应用，返回这里后再次点击安装。不会自动授权或安装。")
                     .setNegativeButton("取消",null).setPositiveButton("打开系统设置"){_,_->runCatching{
                         act.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+app.packageName)))
