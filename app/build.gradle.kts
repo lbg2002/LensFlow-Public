@@ -8,7 +8,7 @@ val aceLocalHttp=externalAce && providers.gradleProperty("lensflowAceLocalHttp")
 val requestedPlatform = 37
 android {
     namespace = "dev.lensflow.app"; compileSdk { version = release(37) { minorApiLevel = 0 } }
-    defaultConfig { applicationId = if(privateEdition)"dev.lensflow.app" else "dev.lensflow.app.community"; buildConfigField("boolean","PRIVATE_CAMERA_EDITION",privateEdition.toString());minSdk = 31; targetSdk = 37; versionCode = 8; versionName = "0.4.0"; if(externalAce)ndk { abiFilters += "arm64-v8a" }; manifestPlaceholders["lensflowPolicyResource"]=if(aceLocalHttp)"@xml/ace_camera_network" else "@xml/lensflow_tls_only" }
+    defaultConfig { applicationId = if(privateEdition)"dev.lensflow.app" else "dev.lensflow.app.community"; buildConfigField("boolean","PRIVATE_CAMERA_EDITION",privateEdition.toString());minSdk = 31; targetSdk = 37; versionCode = 9; versionName = "0.5.0"; if(externalAce)ndk { abiFilters += "arm64-v8a" }; manifestPlaceholders["lensflowPolicyResource"]=if(aceLocalHttp)"@xml/ace_camera_network" else "@xml/lensflow_tls_only" }
     buildTypes { getByName("debug") { applicationIdSuffix=".dev"; versionNameSuffix="-debug" } }
     if(externalAce)sourceSets.getByName("main").manifest.srcFile(privateResources!!.resolve("AndroidManifest.xml"))
     if(aceLocalHttp)sourceSets.getByName("main").res.srcDir(privateResources!!.resolve("res"))

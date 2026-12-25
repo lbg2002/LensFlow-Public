@@ -4,7 +4,7 @@
 
 ## 下载与使用
 
-**[下载 LensFlow 0.4.0 完整版 APK（ARM64）](https://github.com/lbg2002/LensFlow-Public/releases/download/v0.4.0/LensFlow-Full-0.4.0-ARM64.apk)** · [查看最新正式发布与校验文件](https://github.com/lbg2002/LensFlow-Public/releases/latest)
+**[下载 LensFlow 0.5.0 完整版 APK（ARM64）](https://github.com/lbg2002/LensFlow-Public/releases/download/v0.5.0/LensFlow-Full-0.5.0-ARM64.apk)** · [查看最新正式发布与校验文件](https://github.com/lbg2002/LensFlow-Public/releases/latest)
 
 完整版的应用包名为 `dev.lensflow.app.preview.compact.ace.sdk`，延续原有签名；同签名、版本号递增的安装包可通过 Android 系统确认原位升级。往后只新增完整版本发行资产 `LensFlow-Full-<version>-ARM64.apk`，并附第三方许可及 SHA256 校验文件。历史版本与历史通用公版 APK 保留，不再作为面向用户的维护或发行渠道。
 
@@ -16,6 +16,6 @@
 
 许可：LensFlow 自研代码与文档采用 [MITNC-1.0（MIT + NO CLAUDE）](LICENSE)，SPDX LicenseRef-MITNC-1.0。这是源代码可见（source-available）许可，不是 OSI 认可的开源许可证。所有第三方依赖、厂商材料、Gradle Wrapper 等依各自适用许可，不受 LensFlow 自研许可的附加限制。
 
-[v0.5.0 苹果风美化与功能增强任务书](docs/OPTIMIZATION-TASK-0.5.0.md) · [体验优化路线](docs/ROADMAP.md) · [0.4.0 变更记录](docs/CHANGELOG.md) · [29项重构状态](docs/REFACTOR-0.4.0-STATUS.md) · [Android 验收与证据](docs/QA-0.4.0.md) · [合成性能数据与复现](qa/performance/README.md)
+[v0.5.0 苹果风美化与功能增强任务书](docs/OPTIMIZATION-TASK-0.5.0.md) · [体验优化路线](docs/ROADMAP.md) · [版本变更记录](docs/CHANGELOG.md) · [29项重构状态](docs/REFACTOR-0.4.0-STATUS.md) · [Android 验收与证据](docs/QA-0.4.0.md) · [合成性能数据与复现](qa/performance/README.md)
 
 [第三方通知（SDK-free 基线）](third-party/NOTICE.md) · [既有安全更新实现](docs/UPDATES-0.3.2.md) · [自研适配器与授权范围](adapters/README.md)
