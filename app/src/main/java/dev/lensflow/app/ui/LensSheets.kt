@@ -354,7 +354,7 @@ private fun glassLabel(t:GlassChoice)=if(t==GlassChoice.SAVER)"降低透明度" 
                     if(missing.size<chosen.size)Act("前往本地相册",{dismiss();openLocal()},modifier=Modifier.fillMaxWidth())
                 }
             }else{
-            Body(if((m.cameraFamily==CameraFamily.INSTA_ACE_PRO && m.aceFolderLabel!=null) || src==Source.LOCAL)"只向你选择的应用临时授权读取所选文件。" else "先确认文件已保存到手机，再交给接收应用仅读。相机 Wi-Fi 可能没有互联网；不会自动切网，是否发送由你决定。")
+            Body(when{src==Source.LOCAL->"原片不修改、不转码。Android 可能隐去定位，接收字节或有差异；仅临时只读授权。";m.cameraFamily==CameraFamily.INSTA_ACE_PRO&&m.aceFolderLabel!=null->"只向你选择的应用临时授权读取所选文件。";else->"先确认文件已保存到手机，再交给接收应用仅读。相机 Wi-Fi 可能没有互联网；不会自动切网，是否发送由你决定。"})
             if(chosen.size>MAX_SHARE_FILES)Body("一次最多分享 $MAX_SHARE_FILES 个文件，请减少选择或分批。")
             Row(Modifier.horizontalScroll(rememberScrollState())){Chip("系统分享",target==null){target=null};if(matchingTargets)m.shareApps.forEach{a->Chip(a.title,target==a.id){target=a.id}}}
             if(m.shareTargetLoading)Body("正在查找支持这组文件的应用…")
