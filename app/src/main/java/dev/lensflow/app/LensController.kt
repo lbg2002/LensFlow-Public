@@ -301,7 +301,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     private val cacheEpoch=AtomicLong()
     private val cancellation=transferOwner.cancellation
     private val ownedTransfers=ConcurrentHashMap.newKeySet<String>()
-    private fun cancelOwnedTransfers(){ownedTransfers.forEach{cancellation[it]?.set(true)}}
+    private fun cancelOwnedTransfers(){ownedTransfers.forEach{id->cancellation[id]?.let{token->if(transferOwner.cancel(id,token))ownedTransfers.remove(id)}}}
     private val retryGroup=mutableMapOf<String,List<String>>()
     private val localTrashFence=dev.lensflow.core.ReviewFence({SystemClock.elapsedRealtime()})
     private var reviewGeneration=0L
@@ -838,7 +838,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
             return say("保存位置与当前素材目录相同，请选择不同的目标目录")
         val g=sessionGeneration.get();val uuid=UUID.randomUUID().toString();val cancel=transferOwner.admit(uuid)?:return say("上一批传输正在完成或停止，请稍候")
         ownedTransfers.add(uuid)
-        val members=batch.map{it.ref};val sandbox=demo;members.forEach{sandbox?.setBusy(it,true)}
+        val members=batch.map{it.ref};val sandbox=demo
         val total=if(batch.all{it.bytes!=null})runCatching{batch.fold(0L){n,a->Math.addExact(n,a.bytes!!)}}.getOrNull() else null
         val job=LensTransfer(uuid,"原图 · ${batch.size} 个文件","前台传输",0,total,canCancel=true)
         state=state.copy(transfers=(listOf(job)+state.transfers).take(100))
@@ -889,12 +889,24 @@ internal class LensController(private val act:MainActivity,private val pick:()->
             }finally{
                 // Preserve only groups whose two actual members were both selected and have receipts.
                 val pairs=prefs.edit();ReceiptPairPolicy.savedPairs(selectedPairs,ids.toSet(),receiptByMember).forEach{(x,y)->pairs.putString("pairedReceipt:$x",y);pairs.putString("pairedReceipt:$y",x)};pairs.apply()
-                members.forEach{sandbox?.setBusy(it,false)};cancellation.remove(uuid,cancel);ownedTransfers.remove(uuid);visibleOnly.remove(uuid);ui{if(publishedIds.isNotEmpty())state=state.copy(lastSavedBatch=LensSavedBatch(uuid,publishedIds.toSet(),publishedIds.size));reloadLocal();if(valid(g))refreshSavedLabels()}}
+                members.forEach{sandbox?.setBusy(it,false)};transferOwner.finish(uuid,cancel);ownedTransfers.remove(uuid);visibleOnly.remove(uuid);ui{if(publishedIds.isNotEmpty())state=state.copy(lastSavedBatch=LensSavedBatch(uuid,publishedIds.toSet(),publishedIds.size));reloadLocal();if(valid(g))refreshSavedLabels()}}
         }
-        fun foreground(){visibleOnly.add(uuid);work{execute(null)}}
+        fun runClaimed(progress:TransferProgress?){
+            if(!transferOwner.begin(uuid,cancel)){ownedTransfers.remove(uuid);visibleOnly.remove(uuid)
+                ui{state=state.copy(transfers=state.transfers.map{if(it.id==uuid)it.copy(status="未开始，已取消",canCancel=false)else it})};return}
+            // Every successfully begun transfer goes through execute's unconditional finally.
+            members.forEach{sandbox?.setBusy(it,true)}
+            execute(progress)
+        }
+        fun foreground(){visibleOnly.add(uuid);work{runClaimed(null)}}
         val device=usbKey?.let{runCatching{UsbCameraHost(app).authorizedDevice(it)}.getOrNull()}
         if(device==null || (batch.size<3 && (total?:0)<64L*1024*1024)){foreground();return}
-        val start=ConnectedTransferService.runWhileVisible(act,"相机原图传输",ActiveCameraLink.Usb(device),work={execute(it)},done={ok,why->if(!ok)ui{if(cancellation.remove(uuid,cancel)){ownedTransfers.remove(uuid);members.forEach{sandbox?.setBusy(it,false)};state=state.copy(transfers=state.transfers.map{if(it.id==uuid)it.copy(status=why,canCancel=false)else it});say(why)}}})
+        val start=ConnectedTransferService.runWhileVisible(act,"相机原图传输",ActiveCameraLink.Usb(device),work={runClaimed(it)},done={ok,why->
+            if(!ok&&transferOwner.abandonUnstarted(uuid,cancel)){
+                ownedTransfers.remove(uuid);visibleOnly.remove(uuid)
+                ui{state=state.copy(transfers=state.transfers.map{if(it.id==uuid)it.copy(status=why,canCancel=false)else it});say(why)}
+            }
+        })
         if(start!=FgsStart.REQUESTED)foreground()
     }
     private fun sameDestination(p:PublishedPhoto,tree:Uri?,day:String):Boolean=try{
@@ -1132,7 +1144,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         }
         is LensAction.Download->dispatchDownload(e.memberIds);is LensAction.Share->share(e)
         is LensAction.ReviewDelete->review(e);is LensAction.ConfirmDelete->confirm(e.token);LensAction.DismissDelete->{localTrashFence.invalidate();reviewGeneration++;state=state.copy(deleteReview=null)}
-        is LensAction.TransferCommand->if(e.retry){retryGroup.remove(e.id)?.let(::dispatchDownload)}else{val active=cancellation[e.id];active?.set(true);if(active!=null){val radio=aceRadio;if(radio!=null)Thread({radio.cancelRead()},"LensFlow-radio-cancel").start();val source=aceSession;if(source!=null)Thread({source.cancelRead()},"LensFlow-cancel-copy").start()};if(active!=null && wifiSession!=null)reset();say("正在停止，已完成的文件保留")}
+        is LensAction.TransferCommand->if(e.retry){retryGroup.remove(e.id)?.let(::dispatchDownload)}else{val active=cancellation[e.id];if(active!=null&&transferOwner.cancel(e.id,active)){ownedTransfers.remove(e.id);state=state.copy(transfers=state.transfers.map{if(it.id==e.id)it.copy(status="未开始，已取消",canCancel=false)else it})};if(active!=null){val radio=aceRadio;if(radio!=null)Thread({radio.cancelRead()},"LensFlow-radio-cancel").start();val source=aceSession;if(source!=null)Thread({source.cancelRead()},"LensFlow-cancel-copy").start()};if(active!=null && wifiSession!=null)reset();say("正在停止，已完成的文件保留")}
         is LensAction.Theme->prefs.edit().putString("theme",e.value.name).apply();is LensAction.Glass->prefs.edit().putString("glass",e.value.name).apply()
         is LensAction.Columns->prefs.edit().putInt("cols",e.value.coerceIn(2,6)).apply()
         is LensAction.PresetList->{val v=e.values.map{it.trim().take(2000)}.filter{it.isNotEmpty()}.distinct().take(50);prefs.edit().putString("presets",JSONArray(v).toString()).putString("preset",e.default.takeIf{it in v}?:"").apply()}
