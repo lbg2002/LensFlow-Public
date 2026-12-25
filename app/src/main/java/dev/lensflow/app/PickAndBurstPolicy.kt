@@ -45,10 +45,14 @@ internal object BurstEvidencePolicy {
             runCatching{java.time.Duration.between(seed.captured,it.captured).toMillis() in -2000L..2000L}.getOrDefault(false)}
             .map{it.id}.take(32).toSet()
     fun cameraCandidates(seed:Asset,items:Collection<Asset>):List<Asset>{
-        if(seed.kind!=Kind.JPEG||!seed.reliableSubsecondTime||seed.capturedAtMs==null)return emptyList()
-        return items.asSequence().filter{it.ref!=seed.ref&&it.kind==Kind.JPEG&&it.reliableSubsecondTime&&it.capturedAtMs!=null&&
-            it.ref.epoch==seed.ref.epoch&&it.ref.storage==seed.ref.storage&&it.ref.folder==seed.ref.folder&&
-            runCatching{Math.subtractExact(it.capturedAtMs,seed.capturedAtMs) in -2000L..2000L}.getOrDefault(false)}
+        val seedTime=seed.capturedAtMs?:return emptyList()
+        if(seed.kind!=Kind.JPEG||!seed.reliableSubsecondTime)return emptyList()
+        return items.asSequence().filter{
+            val time=it.capturedAtMs?:return@filter false
+            it.ref!=seed.ref&&it.kind==Kind.JPEG&&it.reliableSubsecondTime&&
+                it.ref.epoch==seed.ref.epoch&&it.ref.storage==seed.ref.storage&&it.ref.folder==seed.ref.folder&&
+                runCatching{Math.subtractExact(time,seedTime) in -2000L..2000L}.getOrDefault(false)
+        }
             .take(32).toList()
     }
 }
