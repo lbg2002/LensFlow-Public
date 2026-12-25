@@ -43,6 +43,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     private val sessions=CameraSessionCoordinator()
     private val sessionGeneration=sessions.generation
     private val stop=AtomicBoolean()
+    @Volatile private var foreground=false
     private val db=SessionCache(app)
     private val transferOwner=TransferCoordinator.shared(app)
     private val book get()=transferOwner.book
@@ -50,8 +51,8 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     private var usbGrant:Closeable?=null
     private var usbKey:String?=null
     private val visibleOnly=ConcurrentHashMap.newKeySet<String>()
-    fun resumeForeground(){if(!stop.get()&&reader!=null){visiblePreviews(visiblePreviewIds)}}
-    fun pauseForeground(){stopPreviewRequests(true);localTrashFence.invalidate();downloadCancel?.set(true);if(visibleOnly.isNotEmpty()){val a=aceSession;if(a!=null)Thread({a.cancelRead()},"LensFlow-pause-copy").start()};if(state.playback!=null)state=state.copy(playback=null);if(wifiResource.get()!=null||wifiForegroundAttempt||aceRadio!=null||aceLinking)reset();visibleOnly.forEach{cancellation[it]?.set(true)}}
+    fun resumeForeground(){foreground=true;if(!stop.get()){if(reader!=null)visiblePreviews(visiblePreviewIds);pumpLocalChecks()}}
+    fun pauseForeground(){foreground=false;stopPreviewRequests(true);localTrashFence.invalidate();downloadCancel?.set(true);if(visibleOnly.isNotEmpty()){val a=aceSession;if(a!=null)Thread({a.cancelRead()},"LensFlow-pause-copy").start()};if(state.playback!=null)state=state.copy(playback=null);if(wifiResource.get()!=null||wifiForegroundAttempt||aceRadio!=null||aceLinking)reset();visibleOnly.forEach{cancellation[it]?.set(true)}}
     private var wifiForegroundAttempt=false
     private val wifiResource=java.util.concurrent.atomic.AtomicReference<Closeable?>(null)
     private var wifiSession:WifiAlbum?=null
@@ -428,7 +429,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         pumpLocalChecks()
     }
     private fun pumpLocalChecks(){
-        if(stop.get()||localCheckActive)return
+        if(stop.get()||!foreground||localCheckActive)return
         val g=localGen.get();val access=localAvailability
         val all=libraryReceipts
         val desired=localVisibleDesired.toSet()
@@ -438,7 +439,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         libraryChecksIo.execute{
             val result=ArrayList<Pair<PublishedPhoto,MediaAvailability>>()
             try{for(id in selected){
-                if(g!=localGen.get()||stop.get())break
+                if(g!=localGen.get()||stop.get()||!foreground)break
                 if(id !in localVisibleDesired)continue
                 val p=all[id]?:continue
                 result.add(p to library.inspect(p))
@@ -617,7 +618,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     }
     private fun thumb(id:String){if(id in camera)visiblePreviews(listOf(id)+visiblePreviewIds,id)}
     private fun pumpPreviews(){
-        if(stop.get())return
+        if(stop.get()||!foreground)return
         previewRetry?.let(main::removeCallbacks);previewRetry=null
         val request=previewSchedule.poll()
         if(request==null){
@@ -630,7 +631,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
             var outcome=dev.lensflow.core.VisiblePreviewScheduler.Outcome.RETRYABLE
             var uri:String?=null;var evicted=emptyList<String>()
             try{
-                if(valid(g)&&previewSchedule.isCurrent(request)&&a!=null){
+                if(foreground&&valid(g)&&previewSchedule.isCurrent(request)&&a!=null){
                     var f=previewFiles.find(id)
                     if(f==null){
                         // No documented Ace wireless thumbnail endpoint: never substitute a full original.
@@ -638,10 +639,10 @@ internal class LensController(private val act:MainActivity,private val pick:()->
                         else {
                             val data=usbSource?.thumbnail(a.ref)?:wifi?.thumbnail(a.ref)?:ace?.thumbnail(a.ref)
                             if(data==null||data.size !in 1..8*1024*1024)outcome=dev.lensflow.core.VisiblePreviewScheduler.Outcome.UNSUPPORTED
-                            else if(valid(g)&&cg==cacheEpoch.get()&&previewSchedule.isCurrent(request)){
+                            else if(foreground&&valid(g)&&cg==cacheEpoch.get()&&previewSchedule.isCurrent(request)){
                                 val dir=thumbnailDir().apply{mkdirs()};val target=File(dir,"$id.thumb")
                                 val tmp=File.createTempFile("thumb-",".part",dir)
-                                try{tmp.writeBytes(data);if(valid(g)&&cg==cacheEpoch.get()&&previewSchedule.isCurrent(request)&&tmp.renameTo(target)){
+                                try{tmp.writeBytes(data);if(foreground&&valid(g)&&cg==cacheEpoch.get()&&previewSchedule.isCurrent(request)&&tmp.renameTo(target)){
                                     if(valid(g)&&cg==cacheEpoch.get()){evicted=previewFiles.record(target,pinned);f=target.takeUnless{id in evicted}} else target.delete()
                                 }}finally{tmp.delete()}
                             }
@@ -1134,6 +1135,6 @@ internal class LensController(private val act:MainActivity,private val pick:()->
             }
         }
     }
-    fun close(){stopPreviewRequests(false);aceConsentDialog?.dismiss();aceConsentDialog=null;downloadCancel?.set(true);stopAce();stopWifi();localTrashFence.invalidate();stop.set(true);sessions.invalidate();cancelOwnedTransfers();usbGrant?.close();val s=usb;usb=null
+    fun close(){foreground=false;stopPreviewRequests(false);aceConsentDialog?.dismiss();aceConsentDialog=null;downloadCancel?.set(true);stopAce();stopWifi();localTrashFence.invalidate();stop.set(true);sessions.invalidate();cancelOwnedTransfers();usbGrant?.close();val s=usb;usb=null
         thumbs.shutdownNow();io.shutdownNow();libraryIo.shutdownNow();libraryChecksIo.shutdownNow();Thread({runCatching{s?.close()};runCatching{db.close()}},"LensFlow-close").start()}
 }
