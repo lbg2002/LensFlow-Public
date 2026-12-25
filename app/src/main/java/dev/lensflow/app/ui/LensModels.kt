@@ -49,7 +49,8 @@ data class LensScreenState(
     val shareApps:List<ShareApp> = emptyList(), val status:String? = null,
     val cameraRevision:Long = 0, val localRevision:Long = 0, val cacheStatus:String? = null, val localLoading:Boolean = false, val demoAvailable:Boolean = false,
     val cameraFamily:CameraFamily = CameraFamily.CANON_R50, val aceHasMore:Boolean = false, val aceFolderLabel:String? = null, val playback:LensPlayback? = null, val aceSdkAvailable:Boolean = false,
-    val cameraEpoch:Long=0L,val lastSavedBatch:LensSavedBatch?=null,val shareTargetLoading:Boolean=false,val shareTargetKey:String?=null,val cameraPreviews:Map<String,String> = emptyMap(),val jpegPrivacyReady:Boolean=false
+    val cameraEpoch:Long=0L,val lastSavedBatch:LensSavedBatch?=null,val shareTargetLoading:Boolean=false,val shareTargetKey:String?=null,val cameraPreviews:Map<String,String> = emptyMap(),val jpegPrivacyReady:Boolean=false,
+    val pickCollectionIds:Set<String> = emptySet(),val burstCandidateIds:Set<String> = emptySet(),val burstSource:Source?=null,val burstMessage:String?=null,val burstLoading:Boolean=false
 )
 sealed interface LensAction {
     data class ChooseCamera(val family:CameraFamily):LensAction
@@ -91,6 +92,9 @@ sealed interface LensAction {
     object RestoreDefaultDestination:LensAction
     object RepairDirectoryAccess:LensAction
     object ManageHistoricalDirectories:LensAction
+    data class SetPickCollection(val memberIds:List<String>,val value:Boolean):LensAction
+    data class FindBurstCandidates(val source:Source,val photoId:String):LensAction
+    object DiscardInterruptedPrivateStages:LensAction
     object ReconcileTransfers:LensAction
     object ClearCache:LensAction
     object CheckUpdate:LensAction
