@@ -97,11 +97,19 @@ class PhotoPublisher(context:Context) {
             }
         } finally {synchronized(activeJobs){activeJobs.remove(id)}}
     }
+    /** Reuse the caller's app-private, already read-back verified camera stage. No extra
+     * full-file publish staging copy; destination copy and readback still match the prior SHA.
+     * The caller retains stage ownership and cleanup. No arbitrary file path is accepted. */
+    fun publishVerifiedCameraStage(name:String,mime:String,day:String,verifiedStage:File,
+        verifiedSha256:String,sourceSha256:String?,tree:Uri?,jobId:UUID,cancelled:()->Boolean):PublishedPhoto =
+        publish(name,mime,day,verifiedStage.length(),sourceSha256,tree,origin="camera",cancelled=cancelled,
+            jobId=jobId,reuseVerifiedStage=verifiedStage,verifiedStageSha256=verifiedSha256){error("verified stage cannot fall back")}
     /** Pictures/LensFlow/<day>/... or explicitly selected SAF tree. No formal file is ever removed
      * from clear-cache/uninstall paths. Imported derivatives always remain new independent files. */
     fun publish(name:String,mime:String,day:String,expectedBytes:Long?=null,sourceSha256:String?=null,
         tree:Uri?=null,origin:String="camera",cancelled:()->Boolean={false},onBytes:(Long)->Unit={},
-        validatePrivateStage:(File)->Unit={},jobId:UUID?=null,open:()->InputStream):PublishedPhoto {
+        validatePrivateStage:(File)->Unit={},jobId:UUID?=null,
+        reuseVerifiedStage:File?=null,verifiedStageSha256:String?=null,open:()->InputStream):PublishedPhoto {
         worker()
         val n=CopyRules.name(name);val m=CopyRules.mime(n,mime);val d=CopyRules.day(day)
         require(origin in setOf("camera","import","derivative"))
@@ -109,20 +117,33 @@ class PhotoPublisher(context:Context) {
         require(sourceSha256==null || Regex("[0-9a-fA-F]{64}").matches(sourceSha256))
         if(tree!=null) require(tree.scheme=="content" && tree.authority=="com.android.externalstorage.documents" && DocumentsContract.isTreeUri(tree)&&
             resolver.persistedUriPermissions.any{it.uri==tree&&it.isWritePermission&&it.isReadPermission}){"请重新选择并授权保存目录"}
-        val uuid=jobId?:UUID.randomUUID();val id=uuid.toString();val stage=File(stages,"$id.part")
+        val uuid=jobId?:UUID.randomUUID();val id=uuid.toString()
+        val stage=if(reuseVerifiedStage!=null){
+            val root=File(app.cacheDir,"camera-stage").canonicalFile
+            require(origin=="camera"&&jobId!=null&&verifiedStageSha256?.matches(Regex("[a-fA-F0-9]{64}"))==true){"缺少已核验的相机暂存凭据"}
+            require(reuseVerifiedStage.isFile&&reuseVerifiedStage.canonicalFile==reuseVerifiedStage.absoluteFile&&
+                reuseVerifiedStage.canonicalFile.parentFile==root && reuseVerifiedStage.name.matches(Regex("transfer-[0-9]+[.]tmp"))&&
+                expectedBytes!=null&&expectedBytes==reuseVerifiedStage.length()&&expectedBytes in 1..CopyRules.MAX_BYTES){"相机暂存不属于当前只读操作"}
+            reuseVerifiedStage
+        }else{require(verifiedStageSha256==null);File(stages,"$id.part")}
         val j=JSONObject().put("id",id).put("name",n).put("origin",origin).put("mime",m)
             .put("created",System.currentTimeMillis()).put("day",d)
         synchronized(activeJobs){if(id in activeJobs || !ledger.claim(j))throw ExistingPublishOperation(uuid,ledger.get(id)?.optString("state")?:"ACTIVE");activeJobs.add(id)}
         var pending:Uri?=null;var publicCommitStarted=false;var allocationRequested=false
         try {
             write(j,"FILE_STAGING")
-            val available=(stages.usableSpace-16L*1024*1024).coerceAtLeast(0L)
-            val limit=minOf(CopyRules.MAX_BYTES,expectedBytes?:CopyRules.MAX_BYTES,available)
-            if(expectedBytes!=null&&expectedBytes>limit)throw IOException("手机可用空间不足")
-            val src=open().use{ins->FileOutputStream(stage).use{out->CopyRules.copy(ins,out,limit,cancelled,onBytes).also{out.fd.sync()}}}
+            val src=if(reuseVerifiedStage!=null){
+                if(cancelled())throw java.util.concurrent.CancellationException()
+                DigestCount(requireNotNull(expectedBytes),requireNotNull(verifiedStageSha256).lowercase(java.util.Locale.ROOT))
+            }else{
+                val available=(stages.usableSpace-16L*1024*1024).coerceAtLeast(0L)
+                val limit=minOf(CopyRules.MAX_BYTES,expectedBytes?:CopyRules.MAX_BYTES,available)
+                if(expectedBytes!=null&&expectedBytes>limit)throw IOException("手机可用空间不足")
+                open().use{ins->FileOutputStream(stage).use{out->CopyRules.copy(ins,out,limit,cancelled,onBytes).also{out.fd.sync()}}}
+            }
             require(src.size>0L && (expectedBytes==null||src.size==expectedBytes)){"原文件不完整"}
             require(sourceSha256==null||src.sha.equals(sourceSha256,true)){"源校验值不一致"}
-            if(origin=="import"||origin=="derivative") ImportContentValidator.validate(stage,m)
+            if(origin=="import"||origin=="derivative"||reuseVerifiedStage!=null) ImportContentValidator.validate(stage,m)
             validatePrivateStage(stage)
             j.put("bytes",src.size).put("sha",src.sha).put("proof",sourceSha256!=null);write(j,"STAGED")
             val token=id.take(12)
@@ -145,7 +166,8 @@ class PhotoPublisher(context:Context) {
                 val flags=resolver.query(dst,arrayOf(DocumentsContract.Document.COLUMN_FLAGS),null,null,null)?.use{c->if(c.moveToFirst()) c.getLong(0) else 0L}?:0L
                 if((flags and DocumentsContract.Document.FLAG_SUPPORTS_RENAME.toLong())==0L)throw IOException("目录不支持安全发布，请改用默认图片目录")
             }
-            resolver.openOutputStream(dst,"w")?.use{out->stage.inputStream().use{ins->CopyRules.copy(ins,out,src.size,cancelled)};out.flush()}?:throw IOException("保存位置不可写")
+            val copied=resolver.openOutputStream(dst,"w")?.use{out->stage.inputStream().use{ins->CopyRules.copy(ins,out,src.size,cancelled)}.also{out.flush()}}?:throw IOException("保存位置不可写")
+            check(copied==src){"暂存原件变化或复制不完整"}
             val saved=resolver.openInputStream(dst)?.use{CopyRules.copy(it,null,src.size,cancelled)}?:throw IOException("无法回读保存文件")
             check(saved==src){"保存位置回读验证失败"}
             if(cancelled())throw java.util.concurrent.CancellationException()
@@ -182,7 +204,7 @@ class PhotoPublisher(context:Context) {
             runCatching{write(j,if(cleaned)"FAILED" else "VERIFY_REQUIRED")}
             if(!cleaned)throw PublishUncertain(id,t);throw t
         } finally {
-            stage.delete();synchronized(activeJobs){activeJobs.remove(id)}
+            if(reuseVerifiedStage==null)stage.delete();synchronized(activeJobs){activeJobs.remove(id)}
         }
     }
     companion object{private val activeJobs=mutableSetOf<String>()}

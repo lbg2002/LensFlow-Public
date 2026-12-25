@@ -87,7 +87,7 @@ object TransferEngine {
         } catch(e:Exception){
             if(publishing)TransferResult.NeedsReconcile else{
                 try{stage.abandon()}catch(_:Exception){/* Persistent store owner reclaims its own stage only. */}
-                TransferResult.Failed((e as? Abort)?.why ?: if(e is SourceChangedException)TransferFailure.SOURCE_CHANGED else if(e is java.util.concurrent.CancellationException||e is InterruptedIOException)TransferFailure.CANCELLED else TransferFailure.IO)
+                TransferResult.Failed((e as? Abort)?.why ?: if(e is SourceChangedException)TransferFailure.SOURCE_CHANGED else if(e is java.util.concurrent.CancellationException||cancelled()||Thread.currentThread().isInterrupted)TransferFailure.CANCELLED else TransferFailure.IO)
             }
         }
     }
