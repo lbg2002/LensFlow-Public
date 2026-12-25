@@ -18,7 +18,7 @@ for p in sorted(root.rglob('*')):
  if len(rel.parts)==1:
   if name not in top:continue
  elif rel.parts[0] not in roots:continue
- if rel.parts[0] in {"qa",".github"} and name not in {"qa/README.md","qa/verify_release.py","qa/guest-smoke.py",".github/workflows/public-pr.yml"}:raise ValueError("unreviewed QA/CI file: "+name)
+ if rel.parts[0] in {"qa",".github"} and name not in {"qa/README.md","qa/verify_release.py","qa/guest-smoke.py",".github/workflows/public-pr.yml","qa/performance/CacheBench.kt","qa/performance/CatalogBench.kt","qa/performance/README.md","qa/performance/baseline-commit.txt","qa/performance/baseline-r7000.csv","qa/performance/cache-r7000.csv","qa/performance/cache-raw-r7000.csv","qa/performance/catalog-raw-r7000.csv","qa/performance/paired-r7000.csv","qa/performance/run-cache.sh","qa/performance/run.sh","qa/performance/sqlite-r7000.csv","qa/performance/sqlite-raw-r7000.csv","qa/performance/sqlite_page_bench.py"}:raise ValueError("unreviewed QA/CI file: "+name)
  if p.suffix.lower() in {'.apk','.aar','.so','.zip','.jks','.p12','.key','.pem','.keystore','.log','.class'}:raise ValueError("unexpected artifact: "+name)
  if p.suffix=='.jar' and name!='gradle/wrapper/gradle-wrapper.jar':raise ValueError(name)
  data=p.read_bytes()
