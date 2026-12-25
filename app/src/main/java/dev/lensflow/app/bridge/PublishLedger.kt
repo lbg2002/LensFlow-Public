@@ -16,10 +16,12 @@ internal class PublishLedger private constructor(c:Context):SQLiteOpenHelper(c,
         db.execSQL("CREATE INDEX job_state_created ON job(state,created DESC,id DESC)")
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){error("不支持的保存记录版本；未删除旧数据")}
+    private val revision=java.util.concurrent.atomic.AtomicLong()
+    fun snapshotRevision():Long=revision.get()
     fun claim(j:JSONObject):Boolean{
         val state="RESERVED";j.put("state",state)
         val v=ContentValues().apply{put("id",j.getString("id"));put("created",j.getLong("created"));put("state",state);put("payload",j.toString())}
-        return writableDatabase.insertWithOnConflict("job",null,v,SQLiteDatabase.CONFLICT_IGNORE)!=-1L
+        return (writableDatabase.insertWithOnConflict("job",null,v,SQLiteDatabase.CONFLICT_IGNORE)!=-1L).also{if(it)revision.incrementAndGet()}
     }
     fun put(j:JSONObject,state:String){
         j.put("state",state)
@@ -27,6 +29,7 @@ internal class PublishLedger private constructor(c:Context):SQLiteOpenHelper(c,
             put("id",j.getString("id"));put("created",j.getLong("created"));put("state",state);put("payload",j.toString())
         }
         check(writableDatabase.insertWithOnConflict("job",null,v,SQLiteDatabase.CONFLICT_REPLACE)!=-1L){"任务保存失败"}
+        revision.incrementAndGet()
     }
     fun get(id:String)=query("id=?",arrayOf(id),"1").firstOrNull()
     fun finished():List<JSONObject> = query("state=?",arrayOf("PUBLISHED"),null)

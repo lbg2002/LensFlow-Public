@@ -12,6 +12,7 @@ import dev.lensflow.app.ui.MediaAvailability
 internal class LibraryRepository(context:Context) {
     private val app=context.applicationContext
     data class Row(val receipt:PublishedPhoto,val availability:MediaAvailability)
+    fun revision()=PublishLedger.open(app).snapshotRevision()
     fun page(after:PublishCursor?,limit:Int=80)=PhotoPublisher(app).listPublishedPage(after,limit)
     fun inspect(p:PublishedPhoto):MediaAvailability=try{
         val columns=if(p.uri.authority==MediaStore.AUTHORITY)arrayOf(OpenableColumns.SIZE,MediaStore.MediaColumns.IS_TRASHED,MediaStore.MediaColumns.IS_PENDING) else arrayOf(OpenableColumns.SIZE)

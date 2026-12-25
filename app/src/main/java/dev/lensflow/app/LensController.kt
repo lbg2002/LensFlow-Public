@@ -271,6 +271,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     private var camera=emptyMap<String,Asset>()
     @Volatile private var copies=emptyMap<String,PublishedPhoto>()
     @Volatile private var libraryReceipts=emptyMap<String,PublishedPhoto>()
+    @Volatile private var loadedLibraryRevision=-1L
     private val checkedLocal=ConcurrentHashMap.newKeySet<String>()
     @Volatile private var localAvailability=ConcurrentHashMap<String,MediaAvailability>()
     private val shareTargetEpoch=AtomicLong()
@@ -354,16 +355,20 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         localAvailability=access;checkedLocal.clear()
         state=state.copy(localLoading=true)
         libraryIo.execute{try{
+            val revision=library.revision()
             val all=linkedMapOf<String,PublishedPhoto>()
-            var page=library.page(null,80)
-            page.items.forEach{all[it.id]=it}
+            val warm=previous.isNotEmpty() && loadedLibraryRevision==revision
+            var page:PublishedPage?=null
+            if(warm)all.putAll(libraryReceipts) else{
+                page=library.page(null,80);page.items.forEach{all[it.id]=it}
+            }
             if(previous.isEmpty()){
                 val initial=all.toMap();val rows=initial.values.map{presentLocal(it,MediaAvailability.CHECKING,initial,favorites())}
                 ui{if(localGen.get()==gen){libraryReceipts=initial;copies=emptyMap();state=state.copy(local=rows,localLoading=true)}}
             }
             // First-screen metadata is available even while additional receipt pages are being read.
             // Visible provider I/O is dispatched to a separate, single-worker queue.
-            while(page.next!=null){
+            while(page?.next!=null){
                 if(stop.get()||localGen.get()!=gen)return@execute
                 page=library.page(page.next,80);page.items.forEach{all[it.id]=it}
             }
@@ -372,10 +377,10 @@ internal class LensController(private val act:MainActivity,private val pick:()->
                 if(stop.get()||localGen.get()!=gen)return@execute
                 if(checkedLocal.add(id))all[id]?.let{access[id]=library.inspect(it)}
             }
-            val marks=favorites();val snapshot=all.toMap()
+            val marks=favorites();val snapshot=all.toMap();val stableRevision=revision.takeIf{library.revision()==it}?:-1L
             val rows=snapshot.values.map{presentLocal(it,access[it.id]?:MediaAvailability.CHECKING,snapshot,marks)}
             ui{if(localGen.get()==gen){
-                libraryReceipts=snapshot
+                libraryReceipts=snapshot;loadedLibraryRevision=stableRevision
                 copies=snapshot.filterKeys{access[it]==MediaAvailability.AVAILABLE}
                 val stable=rows.map{row->val current=access[row.id]?:MediaAvailability.CHECKING
                     if(row.members.first().availability==current)row else presentLocal(snapshot.getValue(row.id),current,snapshot,marks)}
