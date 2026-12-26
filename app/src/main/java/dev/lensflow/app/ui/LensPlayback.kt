@@ -62,6 +62,7 @@ import androidx.lifecycle.LifecycleOwner
 /** Only an explicitly requested, controller-validated content URI is accepted. No network URL,
  * fallback to original, auto-next, thumbnail decoding or background playback. */
 @Composable internal fun PlaybackDialog(item:LensPlayback,dismiss:()->Unit){
+    if(item.stream!=null){WirelessPlayer(item,dismiss);return}
     val uri=remember(item.uri){ runCatching{ Uri.parse(item.uri) }.getOrNull()?.takeIf {
         it.scheme=="content" && !it.authority.isNullOrBlank() && it.userInfo==null
     }}
@@ -108,6 +109,60 @@ import androidx.lifecycle.LifecycleOwner
                     },modifier=Modifier.fillMaxSize())
                 }
             }
+        }
+    }
+}
+
+@Composable private fun WirelessPlayer(item:LensPlayback,dismiss:()->Unit) {
+    val player=remember(item){android.media.MediaPlayer()}
+    var ratio by remember(item){mutableFloatStateOf(16f/9f)}
+    var running by remember(item){mutableStateOf(false)}
+    var ready by remember(item){mutableStateOf(false)}
+    var failed by remember(item){mutableStateOf(false)}
+    DisposableEffect(player){
+        player.setOnErrorListener{_,_,_->failed=true;true}
+        player.setOnVideoSizeChangedListener{_,w,h->if(w>0&&h>0)ratio=w.toFloat()/h}
+        player.setOnPreparedListener{it.start();ready=true;running=true}
+        player.setOnCompletionListener{running=false}
+        onDispose{
+            item.stream?.close()
+            player.setOnPreparedListener(null)
+            player.setOnErrorListener(null)
+            Thread({player.release()},"LensFlow-video-release").start()
+        }
+    }
+    Dialog(onDismissRequest=dismiss,properties=DialogProperties(usePlatformDefaultWidth=false)){
+        Column(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding(),horizontalAlignment=Alignment.CenterHorizontally){
+            Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically){
+                Text(item.name,Modifier.weight(1f),color=Color.White,maxLines=1,overflow=TextOverflow.Ellipsis)
+                TextButton(onClick=dismiss){Text("关闭",color=Color.White)}
+            }
+            Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
+                if(failed)Text("无法分段播放，请保存到本地查看",color=Color.White)
+                else {
+                    AndroidView(factory={ctx->android.view.SurfaceView(ctx).apply{
+                        holder.addCallback(object:android.view.SurfaceHolder.Callback{
+                            var started=false
+                            override fun surfaceCreated(h:android.view.SurfaceHolder){
+                                runCatching{
+                                    player.setDisplay(h)
+                                    if(!started){
+                                        started=true
+                                        player.setDataSource(requireNotNull(item.stream))
+                                        player.prepareAsync()
+                                    }
+                                }.onFailure{failed=true}
+                            }
+                            override fun surfaceChanged(h:android.view.SurfaceHolder,f:Int,w:Int,height:Int){}
+                            override fun surfaceDestroyed(h:android.view.SurfaceHolder){runCatching{player.setDisplay(null)}}
+                        })
+                    }},modifier=Modifier.aspectRatio(ratio))
+                    if(!ready)CircularProgressIndicator(color=Color.White)
+                }
+            }
+            if(ready&&!failed)TextButton(onClick={
+                runCatching{if(running)player.pause() else player.start();running=!running}.onFailure{failed=true}
+            }){Text(if(running)"暂停" else "播放",color=Color.White)}
         }
     }
 }

@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicReference
 internal class AceRadioClient(
     private val app:Context,
     private val network:Network?,
-    private val phase:(String)->Unit,
+    private val onPhase:(String)->Unit,
     private val choose:(List<String>,(Int)->Unit)->Unit,
     private val expected:String?,
     private val reply:(Result<AuthorizedAceWifi>)->Unit
@@ -43,7 +43,7 @@ internal class AceRadioClient(
         radio = remote
         try {
             remote.start(network?.networkHandle?:0L,expected,object:IAceEvents.Stub(){
-                override fun phase(text:String){main.post{if(!closed.get()&&!delivered)phase(text.take(48))}}
+                override fun phase(text:String){main.post{if(!closed.get()&&!delivered)onPhase(text.take(48))}}
                 override fun choose(names:Array<String>){main.post{
                     if(!closed.get()&&!delivered)choose(names.take(12)){i->
                         if(!closed.get())runCatching{remote.selectCamera(i)}.onFailure{failedConnection("连接已中断")}
@@ -86,9 +86,27 @@ internal class AceRadioClient(
         val files = page.getStringArray("files") ?: throw IOException("Incomplete catalog")
         return WirelessListing(files.map { WirelessObject(it) },page.getInt("total",-1))
     }
+    override fun videoChunk(relativePath:String,position:Long,count:Int)=call{it.videoChunk(relativePath,position,count)}
+    override fun thumbnail(relativePath:String):ByteArray? {
+        val b=call{it.thumbnail(relativePath)}?:return null
+        if(b.size<2)when(b.firstOrNull()?.toInt()){
+            1->throw java.net.SocketTimeoutException()
+            2->throw java.net.UnknownServiceException()
+            3->throw java.net.ConnectException()
+            else->throw IOException("Preview unavailable")
+        }
+        return b
+    }
     override fun lookup(relativePath:String):WirelessObject? {
         val data = call { it.metadata(relativePath) } ?: throw IOException("Metadata unavailable")
         if (data.isEmpty()) return null
+        if(data.size==1)when(data[0]){
+            -1L->throw dev.lensflow.core.SourceChangedException("相机文件已变化")
+            -2L->throw java.net.SocketTimeoutException()
+            -3L->throw java.net.ConnectException()
+            -4L->throw java.net.UnknownServiceException()
+            else->throw IOException("Camera metadata unavailable")
+        }
         if (data.size != 2 || data[0] <= 0) throw IOException("Invalid metadata")
         return WirelessObject(relativePath,data[0],data[1].takeIf { it > 0 })
     }

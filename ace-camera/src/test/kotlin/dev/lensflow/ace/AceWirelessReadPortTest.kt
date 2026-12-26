@@ -14,11 +14,25 @@ class AceWirelessReadPortTest {
         override fun requireCurrentSession(){if(!on)throw IOException("disconnected")}
         override fun list(start:Int,limit:Int)=WirelessListing(rows.drop(start).take(limit),rows.size).also{listed++}
         override fun lookup(relativePath:String)=(overrideLookup?:rows.firstOrNull{it.relativePath==relativePath}).also{lookups++}
+        var preview:ByteArray?=null
+        var previewCalls=0
+        override fun videoChunk(relativePath:String,position:Long,count:Int)=bytes.copyOfRange(position.toInt(),position.toInt()+count)
+        override fun thumbnail(relativePath:String):ByteArray?{previewCalls++;return preview}
         override fun openOriginal(relativePath:String)=bytes.inputStream().also{opened=relativePath;changeAfterOpen?.let{overrideLookup=it}}
         override fun cancelRead(){canceled=true}
         override fun close(){on=false}
     }
     val obj=WirelessObject("/DCIM/Camera01/VID_20240801_154541_00_012.mp4",4,17)
+    @Test fun videoOnlyAfterMetadataAndWithinThisSession(){
+        val f=Fake(mutableListOf(obj));val port=AceWirelessReadPort(f);val ref=port.nextPage().items.single().ref
+        assertThrows(IOException::class.java){port.videoChunk(ref,0,1)}
+        port.inspectOriginal(ref)
+        assertArrayEquals(byteArrayOf(1,2),port.videoChunk(ref,1,2))
+        assertThrows(IllegalArgumentException::class.java){port.videoChunk(ref,3,2)}
+        assertThrows(IOException::class.java){port.videoChunk(ref.copy(folder="other"),0,1)}
+        port.close()
+        assertThrows(IOException::class.java){port.videoChunk(ref,0,1)}
+    }
     @Test fun onlyCataloguedOriginalTransfer() {
         val f=Fake(mutableListOf(obj,obj.copy(relativePath="/DCIM/Camera01/lrv.lrv")));val p=AceWirelessReadPort(f)
         val first=p.nextPage(1);assertTrue(first.more);assertEquals(1,f.listed);assertTrue(p.nextPage(1).items.isEmpty())
@@ -66,6 +80,27 @@ class AceWirelessReadPortTest {
         val f=Fake(mutableListOf(obj.copy(bytes=null)));val p=AceWirelessReadPort(f);val a=p.nextPage().items.single()
         assertThrows(IOException::class.java){p.copyOriginal(a.ref,ByteArrayOutputStream())}
         assertEquals("",f.opened)
+    }
+    @Test fun visibleJpegHasIndependentPreview(){
+        val f=Fake(mutableListOf(obj.copy(relativePath="DCIM/A.JPG"),obj))
+        val p=AceWirelessReadPort(f)
+        val page=p.nextPage()
+        val ref=page.items.first().ref
+        f.preview=byteArrayOf(1,2,3)
+        assertArrayEquals(f.preview,p.thumbnail(ref))
+        assertNull(p.thumbnail(page.items.last().ref))
+        assertNull(p.thumbnail(ref.copy(folder="foreign")))
+        assertEquals(1,f.previewCalls)
+        assertEquals("",f.opened)
+        assertEquals(0,f.lookups)
+        p.close()
+        assertNull(p.thumbnail(ref))
+    }
+    @Test fun oversizedThumbnailCannotCrossTheCacheBoundary(){
+        val f=Fake(mutableListOf(obj.copy(relativePath="DCIM/A.jpg")))
+        val p=AceWirelessReadPort(f)
+        f.preview=ByteArray(98305)
+        assertNull(p.thumbnail(p.nextPage().items.first().ref))
     }
     @Test fun disconnectedNeverSucceeds() {
         val f=Fake(mutableListOf(obj));val p=AceWirelessReadPort(f);val a=p.nextPage().items.single()

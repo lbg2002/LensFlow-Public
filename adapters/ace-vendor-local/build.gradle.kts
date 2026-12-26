@@ -8,6 +8,7 @@ android {
 }
 dependencies {
     implementation(project(":ace-camera"))
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation(project(":core"))
     implementation("com.arashivision.sdk:sdk-camera:2.3.2")
     runtimeOnly("org.slf4j:slf4j-nop:1.7.36") // SDK uses SLF4J 1.7; concrete quiet binder, no suppression.

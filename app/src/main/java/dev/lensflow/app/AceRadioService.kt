@@ -81,11 +81,26 @@ internal class AceRadioService : Service() {
                 putInt("total",page.total)
             }
         }.getOrNull()
+        override fun videoChunk(path:String,position:Long,count:Int):ByteArray? = runCatching {
+            require(count in 1..131072)
+            active().videoChunk(path,position,count)?.takeIf{it.size==count}
+        }.getOrNull()
+        override fun thumbnail(path:String):ByteArray? = try{
+            active().thumbnail(path)?.takeIf{it.size in 1..98304}
+        }catch(e:Exception){byteArrayOf(when(e){is java.net.SocketTimeoutException->1;is java.net.UnknownServiceException,is SecurityException->2;is java.net.ConnectException->3;else->0}.toByte())}
         override fun metadata(path:String):LongArray? = runCatching {
             val item = active().lookup(path) ?: return@runCatching longArrayOf()
             require(item.relativePath == path)
             longArrayOf(requireNotNull(item.bytes), item.lastModifiedMs ?: 0L)
-        }.getOrNull()
+        }.getOrElse{e->
+            longArrayOf(when(e){
+                is dev.lensflow.core.SourceChangedException -> -1L
+                is java.net.SocketTimeoutException -> -2L
+                is java.net.ConnectException -> -3L
+                is java.net.UnknownServiceException,is SecurityException -> -4L
+                else -> -5L
+            })
+        }
         // Bytes use a reliable, back-pressured pipe. Binder only carries the handle.
         override fun stream(path:String, sink:ParcelFileDescriptor) {
             if (closed.get() || !writer.compareAndSet(null,sink)) {

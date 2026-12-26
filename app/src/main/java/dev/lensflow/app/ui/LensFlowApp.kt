@@ -654,6 +654,7 @@ internal fun SizeText(v:Long?)=when {
 @Composable private fun GalleryCover(p:LensPhoto,revision:Long,modifier:Modifier) {
     if(!p.isVideo) ShotImage(p,"$revision:"+p.id,modifier)
     else Box(modifier.background(Brush.verticalGradient(listOf(Color(0xff232d38),Color(0xff14181f)))),contentAlignment=Alignment.Center) {
+        if(p.previewUri?.endsWith(".thumb")==true)ShotImage(p,"$revision:"+p.id,Modifier.fillMaxSize())
         Box(Modifier.size(36.dp).clip(CircleShape).background(Color.Black.copy(alpha=.46f)).border(0.75.dp,Color.White.copy(alpha=.35f),CircleShape),contentAlignment=Alignment.Center){
             Glyph("play",Color.White,Modifier.size(16.dp).semantics { contentDescription="视频" })
         }

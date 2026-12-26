@@ -243,7 +243,8 @@ private suspend fun tile(ctx:Context,uri:String,h:Header,v:ViewMap,s:IntSize):Ti
                     .pointerInput(p.id){var x=0f;var y=0f;detectDragGestures(onDragStart={x=0f;y=0f},onDrag={ev,delta->x+=delta.x;y+=delta.y;ev.consume()},onDragEnd={if(abs(x)>size.width*.22f&&abs(x)>abs(y)*1.3f){if(x<0&&next!=null)shift(1)else if(x>0&&previous!=null)shift(-1)}else if(y>96.dp.toPx()&&abs(y)>abs(x)*1.4f)back()})}.padding(24.dp),
                 horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center
             ){
-                Glass(Modifier.size(84.dp),42){Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){Glyph("play",I.accent,Modifier.size(34.dp))}}
+                if(p.previewUri?.endsWith(".thumb")==true) ShotImage(p,"$rev:"+p.id,Modifier.fillMaxWidth().height(200.dp),fit=true)
+                else Glass(Modifier.size(84.dp),42){Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){Glyph("play",I.accent,Modifier.size(34.dp))}}
                 Spacer(Modifier.height(16.dp))
                 Text(p.name,color=I.fg,fontSize=17.sp,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
                 Text(SizeText(p.members.firstOrNull{it.format==Format.VIDEO}?.bytes),Modifier.padding(top=6.dp,bottom=18.dp),color=I.sub,fontSize=13.sp,style=TabularStyle)

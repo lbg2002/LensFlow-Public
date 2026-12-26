@@ -22,6 +22,8 @@ interface AuthorizedAceWifi : Closeable {
     /** Null only for positively absent; throw on network/authorization error. */
     fun lookup(relativePath:String):WirelessObject?
     /** No HTTP redirect/fallback, no re-encoding, no LRV fallback, no full buffering. */
+    fun videoChunk(relativePath:String,position:Long,count:Int):ByteArray?=null
+    fun thumbnail(relativePath:String):ByteArray?=null
     fun openOriginal(relativePath:String):InputStream
     /** Must unblock any current blocking vendor download, including a still-opening stream. */
     fun cancelRead()
@@ -83,38 +85,65 @@ class AceWirelessReadPort(private val link:AuthorizedAceWifi):VerifiedOriginalSo
         if(prior==null && !e.observed.compareAndSet(null,m) && e.observed.get()!=m)return null
         active();return m
     }
-    override fun stat(ref:Ref):Asset? {
+    @Volatile var readStage:String="准备读取"
+        private set
+    @Synchronized fun videoChunk(ref:Ref,position:Long,count:Int):ByteArray {
+        val e=entry(ref)?:throw IOException("Unknown file")
+        val size=e.observed.get()?.bytes?:throw IOException("Unknown size")
+        require(e.asset.kind==Kind.OTHER && position in 0 until size && count in 1..131072 && count<=size-position)
+        if(closed.get()||invalid.get()||transfer.get()!=null)throw InterruptedIOException()
+        return link.videoChunk(e.meta.relativePath,position,count)?.takeIf{it.size==count}?:throw IOException("Incomplete video")
+    }
+    @Synchronized fun thumbnail(ref:Ref):ByteArray?{
+        val e=entry(ref)?:return null
+        if(e.asset.kind!=Kind.JPEG||closed.get()||invalid.get()||transfer.get()!=null)return null
+        return link.thumbnail(e.meta.relativePath)?.takeIf{!closed.get()&&!invalid.get()&&it.size in 1..98304}
+    }
+    @Synchronized override fun stat(ref:Ref):Asset? {
         active();val e=entry(ref)?:return null
         return current(e)?.let{e.asset}
     }
     /** On-demand metadata for the selected visible original; never reported as capture date or digest. */
-    fun inspectOriginal(ref:Ref):WirelessObject?=entry(ref)?.let{current(it)}
+    @Synchronized fun inspectOriginal(ref:Ref):WirelessObject?=entry(ref)?.let{current(it)}
     override fun copyOriginal(ref:Ref,out:OutputStream):ReadReceipt {
         val e=entry(ref)?:throw SourceChangedException("Not a selected original")
         return copyVerifiedOriginal(e.asset,out)
     }
-    override fun copyVerifiedOriginal(selected:Asset,out:OutputStream):ReadReceipt {
+    @Synchronized override fun copyVerifiedOriginal(selected:Asset,out:OutputStream):ReadReceipt {
         val token=AtomicBoolean()
         if(!transfer.compareAndSet(null,token))throw IOException("Another transfer is active")
         try {
             val e=entry(selected.ref)?.takeIf{it.asset==selected}?:throw SourceChangedException("Selected original changed")
+            readStage="获取原件大小"
             val before=current(e)?:throw SourceChangedException("Original changed")
             val expected=before.bytes?:throw IOException("Original size not independently observed")
             fun openCheck(){if(invalid.get()||closed.get()||token.get()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Transfer cancelled")}
             openCheck()
+            readStage="读取原件数据"
             val n=link.openOriginal(e.meta.relativePath).use { input ->
                 reading.set(input);try{copyBounded(input,out,expected,::openCheck)}finally{reading.compareAndSet(input,null)}
             }
             openCheck()
+            readStage="复核相机文件"
             if(current(e)!=before)throw SourceChangedException("Original changed during transfer")
             openCheck()
+            readStage="本地回读"
             return ReadReceipt(n,true)
+        } catch(e:IOException){
+            readStage=when(e){
+                is java.net.SocketTimeoutException->"等待相机响应超时，读取"
+                is java.net.ConnectException->"相机热点不可达，读取"
+                is java.net.UnknownServiceException->"系统限制相机网络，读取"
+                else->readStage
+            }
+            throw e
         } finally {transfer.compareAndSet(token,null)}
     }
     fun setOnLost(listener:(()->Unit)?) {
         if(closed.get()){listener?.invoke();return}
         if(listener==null)link.setOnLost(null) else link.setOnLost{if(invalid.compareAndSet(false,true))listener()}
     }
+    fun stopPreview(){if(transfer.get()==null)link.cancelRead()}
     fun cancelRead(){transfer.get()?.let {it.set(true);link.cancelRead();runCatching{reading.get()?.close()}}}
     override fun close(){if(closed.compareAndSet(false,true)){try{runCatching{link.setOnLost(null)};cancelRead()}finally{try{link.close()}finally{known.clear()}}}}
 }

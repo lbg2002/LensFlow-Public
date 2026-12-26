@@ -1,6 +1,7 @@
 package dev.lensflow.ace.binding
 
 import dev.lensflow.ace.AcePairing
+import dev.lensflow.ace.AceHttp
 import android.app.Application
 import android.content.Context
 import android.net.ConnectivityManager
@@ -24,9 +25,7 @@ import dev.lensflow.ace.WirelessListing
 import dev.lensflow.ace.WirelessObject
 import kotlinx.coroutines.*
 import java.io.*
-import java.net.HttpURLConnection
 import java.net.InetAddress
-import java.net.CookieHandler
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -95,7 +94,14 @@ object AceSdkBinding {
                     verified=pair.second
                     pair.first
                 }
+                problem="相机热点未就绪，请靠近相机后重试"
+                val gateway=InetAddress.getByAddress(byteArrayOf(192.toByte(),168.toByte(),42,1))
+                withTimeout(7000){
+                    while(cm.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)!=true ||
+                        cm.getLinkProperties(network)?.routes?.any{!it.hasGateway()&&it.matches(gateway)}!=true)delay(150)
+                }
                 check(cm.bindProcessToNetwork(network))
+                if(initial==null)delay(450)
                 phase("正在连接相机")
                 problem="连接失败，请检查相机热点和局域网权限"
                 val device=withContext(Dispatchers.Main.immediate){
@@ -133,19 +139,22 @@ object AceSdkBinding {
 private class OfficialAceSession(private val cm:ConnectivityManager,private val network:Network,private val device:CameraDevice,private val serial:String,initialStorage:List<StorageData>,private val released:()->Unit):AuthorizedAceWifi {
     override val fingerprint=AcePairing.fingerprint(serial)
     private val dead=AtomicBoolean();private val closed=AtomicBoolean()
-    private val currentHttp=AtomicReference<HttpURLConnection?>()
+    private val client=cameraClient(network)
+    private val currentHttp=AtomicReference<AceRequest?>()
     private val ioEpoch=java.util.concurrent.atomic.AtomicLong()
     private val known=ConcurrentHashMap.newKeySet<String>()
     private val onLost=AtomicReference<(() -> Unit)?>(null)
     private val endpoint=URI(device.file.getEndpoint())
-    private val storage=initialStorage.toList()
+    // Free space fluctuates even when a card stays mounted.
+    private fun identities(cards:List<StorageData>)=cards.map{it.copy(free=0L)}.groupingBy{it}.eachCount()
+    private val storage=identities(initialStorage)
     private val checked=ConcurrentHashMap<String,Pair<Long,Long>>()
     private var monitoring=false
     private val networkMonitor=object:ConnectivityManager.NetworkCallback(){
         override fun onLost(n:Network){if(n==network)invalidate()}
     }
     private val storageMonitor=object:StorageStateListener{
-        override fun onStorageStateListChanged(storageDataList:List<StorageData>){if(storageDataList!=storage)invalidate()}
+        override fun onStorageStateListChanged(storageDataList:List<StorageData>){if(identities(storageDataList)!=storage)invalidate()}
     }
     private val disconnectListener=object:DisconnectListener{
         override fun onDisconnect(throwable:Throwable?){invalidate()}
@@ -163,8 +172,14 @@ private class OfficialAceSession(private val cm:ConnectivityManager,private val 
     private fun invalidate(){ if(dead.compareAndSet(false,true)){cancelRead();onLost.get()?.invoke()} }
     override fun requireCurrentSession(){
         if(dead.get() || closed.get() || cm.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)!=true ||
-            !device.isConnected() || runBlocking{withTimeout(5000){device.capture.isWorking()}} || device.system.getStorageDataList().getOrNull()!=storage || device.system.getCameraType().getOrNull()!=CameraType.ACE_PRO || device.system.getSerialNumber().getOrNull()!=serial ||
-            URI(device.file.getEndpoint())!=endpoint){invalidate();throw IOException("Ace Wi-Fi session changed")}
+            !device.isConnected()){invalidate();throw IOException("Disconnected")}
+        val cards=device.system.getStorageDataList().getOrNull()?:throw IOException("Storage busy")
+        val model=device.system.getCameraType().getOrNull()?:throw IOException("Missing model")
+        val identity=device.system.getSerialNumber().getOrNull()?:throw IOException("Missing serial")
+        if(identities(cards)!=storage || model!=CameraType.ACE_PRO || identity!=serial || URI(device.file.getEndpoint())!=endpoint){
+            invalidate();throw IOException("Ace Wi-Fi session changed")
+        }
+        if(runBlocking{withTimeoutOrNull(5000){device.capture.isWorking()}}!=false)throw IOException("Camera busy")
     }
     override fun list(start:Int,limit:Int):WirelessListing {
         require(start>=0&&limit in 1..128);requireCurrentSession()
@@ -173,68 +188,101 @@ private class OfficialAceSession(private val cm:ConnectivityManager,private val 
         known.addAll(files.filter{it.length<=2048})
         return WirelessListing(files.map{WirelessObject(it)},total)
     }
-    private fun connection(path:String,method:String):HttpURLConnection{
+    private fun connection(path:String,range:String?=null,preview:Boolean=false):AceRequest{
         requireCurrentSession()
         if(path !in known)throw IOException("Not a catalogued media path")
         val target=AceEndpointPolicy.originalUri(endpoint,path)
-        if(endpoint.scheme=="http" && CookieHandler.getDefault()!=null)throw IOException("Unexpected HTTP cookie handler")
         if(endpoint.scheme=="http" && !NetworkSecurityPolicy.getInstance().isCleartextTrafficPermitted(endpoint.host))
-            throw IOException("Camera HTTP is blocked by Android security policy; use the card-reader path until the exact device endpoint is verified")
-        return (network.openConnection(target.toURL()) as HttpURLConnection).apply{
-            instanceFollowRedirects=false
-            requestMethod=method
-            connectTimeout=8000;readTimeout=15000;useCaches=false
-            setRequestProperty("Accept-Encoding","identity")
-            setRequestProperty("Cookie","")
-        }
+            throw java.net.UnknownServiceException("Camera HTTP blocked")
+        return AceRequest(client,target,range,preview)
     }
     override fun lookup(relativePath:String):WirelessObject? {
-        requireCurrentSession()
         if(relativePath !in known)return null
         val generation=ioEpoch.get()
-        fun checkProbe(){if(ioEpoch.get()!=generation)throw InterruptedIOException("Camera metadata read cancelled")}
-        fun <T> probe(c:HttpURLConnection,read:()->T):T{
+        // Some camera firmwares reject HEAD, omit its length or only implement GET.
+        for(ranged in listOf(true,false)){
+            val c=connection(relativePath,if(ranged)"bytes=0-0" else null)
             if(!currentHttp.compareAndSet(null,c)){c.disconnect();throw IOException("Transfer busy")}
-            try{checkProbe();return read().also{checkProbe()}}
+            try{
+                if(ioEpoch.get()!=generation)throw InterruptedIOException()
+                val status=c.responseCode
+                if(status==404&&!ranged)return null
+                AceHttp.requireBinary(c.contentType,c.contentEncoding)
+                val size=AceHttp.size(status,c.contentLengthLong,c.getHeaderField("Content-Range"))
+                    ?:throw IOException("No reliable object length")
+                if(ioEpoch.get()!=generation)throw InterruptedIOException()
+                val stamp=c.lastModified
+                val old=checked.putIfAbsent(relativePath,size to stamp)
+                if(old!=null&&!AceHttp.compatible(old.first,old.second,size,stamp))throw dev.lensflow.core.SourceChangedException("Camera file changed")
+                return WirelessObject(relativePath,size,(old?.second?:stamp).takeIf{it>0})
+            }catch(e:dev.lensflow.core.SourceChangedException){throw e}
+            catch(e:IOException){if(!ranged||ioEpoch.get()!=generation)throw e}
             finally{currentHttp.compareAndSet(c,null);c.disconnect()}
         }
-        fun snapshot(c:HttpURLConnection,range:Boolean):WirelessObject? {
-            val status=c.responseCode
-            if(status==404)return null
-            val size=when(status){
-                200->c.contentLengthLong
-                206->if(range)Regex("""bytes 0-0/([0-9]+)""").matchEntire(c.getHeaderField("Content-Range")?:"")?.groupValues?.get(1)?.toLongOrNull()?:-1 else -1
-                else->throw IOException("Camera cannot verify media existence")
-            }
-            if(size<=0 || c.contentType?.startsWith("text/",ignoreCase=true)==true)throw IOException("Camera omitted verifiable binary metadata")
-            val value=size to c.lastModified
-            val old=checked.putIfAbsent(relativePath,value)
-            if(old!=null && old!=value)throw IOException("Camera file changed")
-            return WirelessObject(relativePath,size,c.lastModified.takeIf{it>0})
-        }
-        val head=connection(relativePath,"HEAD")
-        val headResult=probe(head){
-            if(head.responseCode in listOf(405,501))Pair(false,null)
-            else Pair(true,snapshot(head,false))
-        }
-        if(headResult.first)return headResult.second
-        checkProbe()
-        val range=connection(relativePath,"GET")
-        range.setRequestProperty("Range","bytes=0-0")
-        return probe(range){snapshot(range,true)}
+        throw IOException("Media unavailable")
     }
-
+    private data class Window(val path:String,val start:Long,val bytes:ByteArray)
+    @Volatile private var window:Window?=null
+    @Synchronized override fun videoChunk(relativePath:String,position:Long,count:Int):ByteArray {
+        val before=checked[relativePath]?:throw IOException("Missing metadata")
+        val size=before.first
+        require(relativePath.substringAfterLast('.').lowercase() in setOf("mp4","mov"))
+        require(position in 0 until size && count in 1..131072 && count<=size-position)
+        if(dead.get()||closed.get())throw InterruptedIOException()
+        window?.let{ w->
+            val offset=position-w.start
+            if(w.path==relativePath && offset>=0 && offset<=w.bytes.size-count)
+                return w.bytes.copyOfRange(offset.toInt(),offset.toInt()+count)
+        }
+        val end=position+minOf(512L*1024,size-position)-1
+        val c=connection(relativePath,"bytes=$position-$end",preview=true)
+        if(!currentHttp.compareAndSet(null,c)){c.disconnect();throw IOException("Transfer busy")}
+        try {
+            AceHttp.requireBinary(c.contentType,c.contentEncoding)
+            if(!AceHttp.validSlice(c.responseCode,c.getHeaderField("Content-Range"),c.contentLengthLong,position,end,size) ||
+                !AceHttp.compatible(size,before.second,size,c.lastModified))throw IOException("Invalid range")
+            val bytes=ByteArray((end-position+1).toInt())
+            DataInputStream(c.inputStream).readFully(bytes)
+            if(dead.get()||closed.get()||currentHttp.get()!==c)throw InterruptedIOException()
+            window=Window(relativePath,position,bytes)
+            return bytes.copyOf(count)
+        }finally{currentHttp.compareAndSet(c,null);c.disconnect()}
+    }
+    override fun thumbnail(relativePath:String):ByteArray? {
+        if(relativePath !in known || !relativePath.substringAfterLast('.').lowercase().let{it=="jpg"||it=="jpeg"})return null
+        val c=connection(relativePath,preview=true)
+        if(!currentHttp.compareAndSet(null,c)){c.disconnect();throw IOException("Transfer busy")}
+        try{
+            if(c.responseCode!=200)throw IOException("No preview")
+            AceHttp.requireBinary(c.contentType,c.contentEncoding)
+            return c.inputStream.use{AcePreview.read(it,c.contentLengthLong)}
+        }finally{currentHttp.compareAndSet(c,null);c.disconnect()}
+    }
     override fun openOriginal(relativePath:String):InputStream{
         val generation=ioEpoch.get()
-        val c=connection(relativePath,"GET")
+        val c=connection(relativePath)
         if(!currentHttp.compareAndSet(null,c)){c.disconnect();throw IOException("Transfer busy")}
         try {
             if(ioEpoch.get()!=generation)throw InterruptedIOException("Camera original read cancelled")
-            if(c.responseCode!=200 || c.contentType?.startsWith("text/",ignoreCase=true)==true || c.getHeaderField("Content-Encoding")?.let{!it.equals("identity",true)}==true)throw IOException("Not an identity media response")
-            val expected=c.contentLengthLong
+            val status=c.responseCode
+            AceHttp.requireBinary(c.contentType,c.contentEncoding)
             val before=checked[relativePath]?:throw IOException("Original not verified")
-            if(expected!=before.first || c.lastModified!=before.second)throw IOException("Original headers changed")
-            val input=c.inputStream
+            val expected=before.first
+            val size=AceHttp.size(status,c.contentLengthLong,c.getHeaderField("Content-Range"))
+            if(status!=200 || c.getHeaderField("Content-Range")!=null ||
+                !AceHttp.compatible(expected,before.second,size?:if(c.contentLengthLong<0)expected else 0L,c.lastModified))
+                throw IOException("Original headers changed")
+            val input=PushbackInputStream(c.inputStream,12)
+            val prefix=ByteArray(12)
+            DataInputStream(input).readFully(prefix)
+            val jpeg=prefix[0]==(-1).toByte() && prefix[1]==0xd8.toByte() && prefix[2]==(-1).toByte()
+            val valid=when(relativePath.substringAfterLast('.').lowercase()){
+                "jpg","jpeg"->jpeg
+                "dng"->String(prefix,0,2,Charsets.US_ASCII) in setOf("II","MM")
+                else->String(prefix,4,4,Charsets.US_ASCII) in setOf("ftyp","moov","mdat","wide","free")
+            }
+            if(!valid)throw IOException("Invalid media signature")
+            input.unread(prefix)
             return object:FilterInputStream(input){
                 var readBytes=0L
                 private fun account(n:Int):Int{
@@ -251,7 +299,7 @@ private class OfficialAceSession(private val cm:ConnectivityManager,private val 
     override fun cancelRead(){ioEpoch.incrementAndGet();currentHttp.getAndSet(null)?.disconnect()}
     override fun close(){
         if(!closed.compareAndSet(false,true))return
-        dead.set(true);cancelRead();known.clear();checked.clear();if(monitoring)runCatching{cm.unregisterNetworkCallback(networkMonitor)}
+        dead.set(true);cancelRead();window=null;client.connectionPool.evictAll();known.clear();checked.clear();if(monitoring)runCatching{cm.unregisterNetworkCallback(networkMonitor)}
         CoroutineScope(Dispatchers.IO).launch{
             try{runCatching{device.system.unregisterStorageStatusListener(storageMonitor)};runCatching{device.unregisterDisconnectListener(disconnectListener)};runCatching{withTimeout(3000){device.disconnect()}};runCatching{device.release()}}finally{released()}
         }

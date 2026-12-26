@@ -43,7 +43,7 @@ data class DeleteReview(
     val token:String, val source:Source, val items:List<LensMember>, val label:String,
     val allowed:Boolean, val reason:String = ""
 )
-data class LensPlayback(val uri:String,val name:String,val proxy:Boolean)
+data class LensPlayback(val uri:String,val name:String,val proxy:Boolean,val stream:android.media.MediaDataSource?=null)
 data class LensSavedBatch(val batchId:String,val memberIds:Set<String>,val successCount:Int,val openOnArrival:Boolean=false,val isDerivative:Boolean=false)
 data class LensScreenState(
     val camera:List<LensPhoto> = emptyList(), val local:List<LensPhoto> = emptyList(),
@@ -183,7 +183,7 @@ internal val LensPhoto.isVideo get() = members.any { it.format==Format.VIDEO }
 internal fun LensScreenState.switchNeedsConfirmation() = connection.online || connection.busy || (cameraFamily==CameraFamily.INSTA_ACE_PRO && aceFolderLabel!=null) || transfers.any { it.canCancel }
 internal fun videoActions(p:LensPhoto) = if (!p.isVideo || p.members.none { it.format==Format.VIDEO && it.readable }) emptyList() else if(p.proxyAvailable)listOf(true,false) else listOf(false)
 
-/** Original videos are never sent to the photo decoder. Gallery cells show a bounded-cost glyph. */
+/** Original videos are never sent to the photo decoder. Only decoded JPEG covers reach the grid. */
 internal fun LensScreenState.mayRequestImage(source:Source, photo:LensPhoto):Boolean =
     source==Source.CAMERA && sourceReadable() && !connection.demo && !photo.isVideo
 
@@ -203,7 +203,7 @@ internal fun LensScreenState.aceSourceStatus():String = when {
     else -> "未连接"
 }
 internal fun LensScreenState.canPlayVideo(source:Source):Boolean =
-    source==Source.LOCAL || (cameraFamily==CameraFamily.INSTA_ACE_PRO && aceFolderLabel!=null)
+    source==Source.LOCAL || aceWireless() || (cameraFamily==CameraFamily.INSTA_ACE_PRO && aceFolderLabel!=null)
 internal fun LensScreenState.shareNeedsLocalOriginal(source:Source,members:List<LensMember>):Boolean =
     source==Source.CAMERA && cameraFamily==CameraFamily.INSTA_ACE_PRO && aceFolderLabel==null && members.isNotEmpty()
 
