@@ -36,6 +36,8 @@ internal class AceRadioService : Service() {
         private var pending:Closeable? = null
         @Volatile private var link:AuthorizedAceWifi? = null
         private val writer = AtomicReference<ParcelFileDescriptor?>()
+        private val selection=AtomicReference<((Int)->Unit)?>(null)
+        override fun selectCamera(index:Int){selection.getAndSet(null)?.invoke(index)}
         override fun start(handle:Long, expected:String?, events:IAceEvents) {
             if (!started.compareAndSet(false,true)) return
             fun fail(reason:String) {
@@ -44,8 +46,11 @@ internal class AceRadioService : Service() {
             main.post {
                 if (closed.get()) return@post
                 try {
-                    val network = Network.fromNetworkHandle(handle)
-                    pending = AceSdkBinding.connect(application, network, expected) { result ->
+                    val network = if(handle==0L)null else Network.fromNetworkHandle(handle)
+                    pending = AceSdkBinding.connect(application, network, expected,
+                        {text->if(!closed.get())events.phase(text)},
+                        {names,answer->if(!closed.get()){selection.set(answer);events.choose(names.toTypedArray())}}
+                    ) { result ->
                         val current = result.getOrNull()
                         if (current == null) {
                             fail(result.exceptionOrNull()?.message ?: "连接失败")
@@ -106,6 +111,7 @@ internal class AceRadioService : Service() {
         }
         override fun close() {
             if (!closed.compareAndSet(false,true)) return
+            selection.set(null)
             val owner = pending
             Thread({
                 cancel()

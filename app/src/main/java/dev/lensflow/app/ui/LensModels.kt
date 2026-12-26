@@ -53,7 +53,7 @@ data class LensScreenState(
     val cameraRevision:Long = 0, val localRevision:Long = 0, val cacheStatus:String? = null, val localLoading:Boolean = false, val demoAvailable:Boolean = false,
     val cameraFamily:CameraFamily = CameraFamily.CANON_R50, val aceHasMore:Boolean = false, val aceFolderLabel:String? = null, val playback:LensPlayback? = null, val aceSdkAvailable:Boolean = false, val aceRemembered:Boolean = false,
     val cameraEpoch:Long=0L,val lastSavedBatch:LensSavedBatch?=null,val shareTargetLoading:Boolean=false,val shareTargetKey:String?=null,val cameraPreviews:Map<String,String> = emptyMap(),val jpegPrivacyReady:Boolean=false,
-    val pickCollectionIds:Set<String> = emptySet(),val burstCandidateIds:Set<String> = emptySet(),val burstSource:Source?=null,val burstMessage:String?=null,val burstLoading:Boolean=false,val connectionFailure:Boolean=false
+    val pickCollectionIds:Set<String> = emptySet(),val burstCandidateIds:Set<String> = emptySet(),val burstSource:Source?=null,val burstMessage:String?=null,val burstLoading:Boolean=false,val connectionFailure:Boolean=false,val updatePanel:UpdatePanel?=null
 )
 sealed interface LensAction {
     data class ChooseCamera(val family:CameraFamily):LensAction
@@ -61,6 +61,7 @@ sealed interface LensAction {
     object OpenDirectorySource:LensAction
     object ConnectUsbSource:LensAction
     data class ConnectAceWifi(val remember:Boolean):LensAction
+    object ReconnectAce:LensAction
     object ForgetAce:LensAction
     data class AcePageVisible(val visible:Boolean):LensAction
     object MoreAce:LensAction
@@ -102,6 +103,10 @@ sealed interface LensAction {
     object DiscardInterruptedPrivateStages:LensAction
     object ReconcileTransfers:LensAction
     object ClearCache:LensAction
+    object DownloadRelease:LensAction
+    object DismissUpdate:LensAction
+    object OpenReleases:LensAction
+    object LocalPackage:LensAction
     object CheckUpdate:LensAction
     object AcePrivacy:LensAction
     object ClearStatus:LensAction

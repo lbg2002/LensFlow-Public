@@ -76,7 +76,7 @@ private data class SettingItem(val label:String,val value:String,val icon:String
                 Row(Modifier.fillMaxWidth().clickable(role=Role.Button){send(LensAction.CheckUpdate)}.heightIn(min=52.dp).padding(horizontal=14.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically){
                     Column(Modifier.weight(1f)){
                         Text(updateCopy.action,color=I.fg,fontWeight=FontWeight.Medium,fontSize=15.sp)
-                        Text(updateCopy.detail,color=I.sub,fontSize=12.sp,lineHeight=17.sp,modifier=Modifier.padding(top=3.dp))
+
                     }
                     Spacer(Modifier.width(8.dp));Glyph("next",I.accent,Modifier.size(16.dp))
                 }
@@ -161,8 +161,7 @@ private fun glassLabel(t:GlassChoice)=if(t==GlassChoice.SAVER)"降低透明度" 
                             }
                         }else{
                             if(m.aceSdkAvailable){
-                                Body("请先连接相机 Wi-Fi")
-                                Act("连接 Wi-Fi",{confirmAceWifi=true},enabled=m.aceMayConnectWifi(),primary=true,modifier=Modifier.fillMaxWidth())
+                                Act(if(m.aceRemembered)"更换相机" else "连接相机",{confirmAceWifi=true},enabled=m.aceMayConnectWifi(),primary=true,modifier=Modifier.fillMaxWidth())
                             }else Body("Wi-Fi 直连不可用：此构建未接入获授权的影石 SDK。")
                             Act("选择素材文件夹",{send(LensAction.PickAceDirectory);dismiss()},primary=!m.aceSdkAvailable,modifier=Modifier.fillMaxWidth())
                         }

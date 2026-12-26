@@ -37,7 +37,7 @@ object AceSdkBinding {
     private var initialized=false
     private val claimed=AtomicReference<Any?>()
     private val main=Handler(Looper.getMainLooper())
-    fun connect(app:Application, network:Network, expected:String?,reply:(Result<AuthorizedAceWifi>)->Unit):Closeable {
+    fun connect(app:Application, initial:Network?, expected:String?,phase:(String)->Unit,choose:(List<String>,(Int)->Unit)->Unit,reply:(Result<AuthorizedAceWifi>)->Unit):Closeable {
         val finished=AtomicBoolean();val cancelled=AtomicBoolean()
         fun notify(r:Result<AuthorizedAceWifi>){
             if(finished.compareAndSet(false,true)) main.post {
@@ -45,9 +45,9 @@ object AceSdkBinding {
             } else r.getOrNull()?.close()
         }
         val token=Any()
-        fun releaseClaim(){claimed.compareAndSet(token,null)}
+
         val cm=app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        if(cm.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)!=true) {
+        if(initial!=null && cm.getNetworkCapabilities(initial)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)!=true) {
             notify(Result.failure(IOException("请先连接相机 Wi-Fi")));return Closeable{}
         }
         try {
@@ -66,12 +66,37 @@ object AceSdkBinding {
         }
         val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
         val session=AtomicReference<AuthorizedAceWifi?>()
+        val lease=AceBootstrap(cm)
+        fun releaseClaim(){
+            lease.close()
+            synchronized(this){if(claimed.get()===token){runCatching{cm.bindProcessToNetwork(null)};claimed.compareAndSet(token,null)}}
+        }
         val job=scope.launch {
             var camera:CameraDevice?=null
             var problem="上次无线会话尚未释放，请稍后再试"
             try {
                 // Closing the old binding may still be draining a disconnect.
                 withTimeout(5000){while(!claimed.compareAndSet(null,token))delay(100)}
+                var verified=expected
+                val network=initial?:run{
+                    val pair=lease.join(expected,{step->
+                        problem=when(step){
+                            "正在查找 Ace Pro"->"未找到 Ace Pro，请打开相机并靠近手机"
+                            "正在连接蓝牙"->"蓝牙连接失败，请检查机身授权"
+                            "正在获取相机热点"->"无法获取热点，请检查相机 Wi-Fi"
+                            else->"未加入相机热点，请开启 Wi-Fi 并确认连接"
+                        }
+                        phase(step)
+                    }){names->
+                        val answer=CompletableDeferred<Int>()
+                        choose(names){answer.complete(it)}
+                        withTimeout(25000){answer.await()}
+                    }
+                    verified=pair.second
+                    pair.first
+                }
+                check(cm.bindProcessToNetwork(network))
+                phase("正在连接相机")
                 problem="连接失败，请检查相机热点和局域网权限"
                 val device=withContext(Dispatchers.Main.immediate){
                     CameraDevice.get(ConnectType.WIFI).also { camera=it }
@@ -79,6 +104,7 @@ object AceSdkBinding {
                 withTimeout(20000){device.connect(network.networkHandle).getOrThrow()}
                 problem="当前设备不是初代 Ace Pro"
                 if(device.system.getCameraType().getOrThrow()!=CameraType.ACE_PRO)throw IOException("The selected device is not the first-generation Ace Pro")
+                phase("请在相机上确认授权")
                 problem="请在相机上确认授权后重试"
                 if(withTimeout(20000){device.checkAuthorization().getOrThrow()}!=AuthorizationStatus.AUTHORIZED)
                     throw IOException("Camera authorization is required; confirm it on the camera and reconnect")
@@ -87,7 +113,7 @@ object AceSdkBinding {
                 if(serial.isBlank() || serial=="-")throw IOException("Camera identity is not available")
                 val key=AcePairing.fingerprint(serial)
                 problem="这不是已记住的相机，请手动确认连接"
-                if(!AcePairing.accepts(expected,key))throw IOException(problem)
+                if(!AcePairing.accepts(verified,key))throw IOException(problem)
                 problem="无法访问相机存储卡，请检查卡状态和 Wi-Fi"
                 val storage=withTimeout(8000){device.system.fetchStorageDataList().getOrThrow()}
                 if(storage.isEmpty() || storage.none{it.state==StorageData.State.PASS})throw IOException("Camera storage not available")
@@ -101,7 +127,7 @@ object AceSdkBinding {
             }
         }
         job.invokeOnCompletion { if(session.get()==null)releaseClaim() }
-        return Closeable{cancelled.set(true);job.cancel();session.get()?.close();scope.cancel()}
+        return Closeable{cancelled.set(true);lease.close();job.cancel();session.get()?.close();scope.cancel()}
     }
 }
 private class OfficialAceSession(private val cm:ConnectivityManager,private val network:Network,private val device:CameraDevice,private val serial:String,initialStorage:List<StorageData>,private val released:()->Unit):AuthorizedAceWifi {

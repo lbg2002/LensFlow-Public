@@ -13,7 +13,9 @@ import java.util.concurrent.atomic.AtomicReference
 /** Bound only during a foreground handshake/session. Never reconnect a dead Binder in place. */
 internal class AceRadioClient(
     private val app:Context,
-    private val network:Network,
+    private val network:Network?,
+    private val phase:(String)->Unit,
+    private val choose:(List<String>,(Int)->Unit)->Unit,
     private val expected:String?,
     private val reply:(Result<AuthorizedAceWifi>)->Unit
 ) : ServiceConnection, AuthorizedAceWifi {
@@ -40,7 +42,13 @@ internal class AceRadioClient(
         val remote = IAceRadio.Stub.asInterface(service)
         radio = remote
         try {
-            remote.start(network.networkHandle,expected,object:IAceEvents.Stub(){
+            remote.start(network?.networkHandle?:0L,expected,object:IAceEvents.Stub(){
+                override fun phase(text:String){main.post{if(!closed.get()&&!delivered)phase(text.take(48))}}
+                override fun choose(names:Array<String>){main.post{
+                    if(!closed.get()&&!delivered)choose(names.take(12)){i->
+                        if(!closed.get())runCatching{remote.selectCamera(i)}.onFailure{failedConnection("连接已中断")}
+                    }
+                }}
                 override fun ready(key:String) {
                     main.post {
                         if (closed.get() || delivered) return@post

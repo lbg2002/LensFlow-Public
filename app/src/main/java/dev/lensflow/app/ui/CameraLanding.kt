@@ -69,13 +69,13 @@ import androidx.compose.ui.window.Dialog
             Text(when{
                 failed->"连接未完成"
                 busy&&m.connection.online->"正在读取相册"
-                busy&&ace&&m.connection.status=="等待机身授权"->"请在相机上确认"
+                busy&&ace&&m.connection.status!="未连接"->m.connection.status
                 busy->"正在连接"
                 ace&&m.aceRemembered->"已记住这台相机"
                 ace->"连接 Ace Pro"
                 else->"连接 EOS R50"
             },color=I.fg,fontSize=23.sp,fontWeight=FontWeight.Bold,textAlign=TextAlign.Center)
-            if(!busy&&ace&&!failed)Text(if(m.aceRemembered)"连上相机 Wi-Fi 后自动重连" else "请先连接相机 Wi-Fi",Modifier.padding(top=7.dp),fontSize=15.sp,color=I.sub)
+            if(!busy&&ace&&!failed)Text(if(m.aceRemembered)"进入相机页时自动重连" else "打开相机并靠近手机",Modifier.padding(top=7.dp),fontSize=15.sp,color=I.sub)
             Spacer(Modifier.height(24.dp))
             if(busy)TextButton(onClick=cancel){Text("取消",color=I.accent)}
             else{
@@ -91,7 +91,7 @@ import androidx.compose.ui.window.Dialog
         Glass(Modifier.widthIn(max=340.dp),28){
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),horizontalAlignment=Alignment.CenterHorizontally){
                 Text("连接 Ace Pro",fontSize=21.sp,fontWeight=FontWeight.Bold,color=I.fg)
-                Text("仅查看和保存素材。记住后会替换上次记录，连接相机热点时自动重连。",Modifier.padding(vertical=14.dp),color=I.sub,fontSize=14.sp,lineHeight=21.sp,textAlign=TextAlign.Center)
+                Text("仅查看和保存素材。记住后会替换上次记录，回到相机页时自动重连。",Modifier.padding(vertical=14.dp),color=I.sub,fontSize=14.sp,lineHeight=21.sp,textAlign=TextAlign.Center)
                 Act("记住并连接",{choose(true)},primary=true,modifier=Modifier.fillMaxWidth())
                 Spacer(Modifier.height(8.dp))
                 Act("仅本次连接",{choose(false)},modifier=Modifier.fillMaxWidth())

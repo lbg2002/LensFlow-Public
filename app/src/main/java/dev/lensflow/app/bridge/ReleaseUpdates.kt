@@ -63,8 +63,8 @@ internal object ReleaseUpdates {
                 val comparison=compareTag(tag,current)
                 val description=when(comparison){
                     1->"发现正式发布记录 $tag。"
-                    0->"正式发布记录 $tag 与当前版本名称一致。"
-                    -1->"发布记录 $tag 低于当前版本名称。"
+                    0->"已是最新版本"
+                    -1->"没有可用更新"
                     else->"已发现正式发布记录 $tag，请核对当前版本。"
                 }
                 if(edition==null)return ReleaseStatus(description+" 当前安装不属于支持自动下载的发行包；请选择本地同签名 APK。")

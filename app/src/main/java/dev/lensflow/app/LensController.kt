@@ -57,7 +57,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     private var usbGrant:Closeable?=null
     private var usbKey:String?=null
     private val visibleOnly=ConcurrentHashMap.newKeySet<String>()
-    fun resumeForeground(){if(!foreground)autoAce.resume();foreground=true;ReleaseDownload.observer=updateObserver;renderDownload();watchAce();if(!stop.get()){if(reader!=null)visiblePreviews(visiblePreviewIds);pumpLocalChecks()}}
+    fun resumeForeground(){if(!foreground){autoAce.resume();searched=false};foreground=true;ReleaseDownload.observer=updateObserver;renderDownload();watchAce();if(!stop.get()){if(reader!=null)visiblePreviews(visiblePreviewIds);pumpLocalChecks()}}
     fun pauseForeground(){foreground=false;stopAceWatch();burstEpoch.incrementAndGet();if(state.burstLoading)state=state.copy(burstLoading=false,burstMessage="已停止候选读取，请重新请求");stopPreviewRequests(true);localTrashFence.invalidate();if(visibleOnly.isNotEmpty()){val a=aceSession;if(a!=null)Thread({a.cancelRead()},"LensFlow-pause-copy").start()};if(state.playback!=null)state=state.copy(playback=null);if(wifiResource.get()!=null||wifiForegroundAttempt||aceRadio!=null||aceLinking)reset();visibleOnly.forEach{id->cancellation[id]?.let{token->if(transferOwner.cancel(id,token))queuedCancelled(id)}}}
     private var wifiForegroundAttempt=false
     private val wifiResource=java.util.concurrent.atomic.AtomicReference<Closeable?>(null)
@@ -97,11 +97,28 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         listener?.let { runCatching { connectivity.unregisterNetworkCallback(it) } }
         listener=null
     }
+    private var searchingFromPage=false
+    private var searched=false
+    private var chooser:AlertDialog?=null
+    private fun nearbyPermissions()=buildList {
+        add("android.permission.BLUETOOTH_SCAN")
+        add("android.permission.BLUETOOTH_CONNECT")
+        if(android.os.Build.VERSION.SDK_INT>=33)add("android.permission.NEARBY_WIFI_DEVICES")
+        else {add("android.permission.ACCESS_COARSE_LOCATION");add("android.permission.ACCESS_FINE_LOCATION")}
+    }.filter{app.checkSelfPermission(it)!=android.content.pm.PackageManager.PERMISSION_GRANTED}
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun bluetoothOn()=runCatching{app.getSystemService(android.bluetooth.BluetoothManager::class.java)?.adapter?.isEnabled==true}.getOrDefault(false)
     private fun watchAce(){
         if(!foreground || !acePageVisible || stop.get() || !state.aceMayConnectWifi() ||
             !aceAllowed() || pairedKey()==null || autoAce.paused || pendingAcePicker!=null ||
             CameraWifi(app).permissionNeeded()!=null) {
             stopAceWatch()
+            return
+        }
+        if(!searched && act.wifiOn() && nearbyPermissions().isEmpty() && bluetoothOn() && cancellation.isEmpty() &&
+            runCatching{AceHotspot.select(connectivity,true)==null}.getOrDefault(false)){
+            searched=true
+            connectAce(expected=pairedKey(),discovery=true)
             return
         }
         if(listener!=null)return
@@ -134,9 +151,10 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         stopAceWatch()
         state=state.copy(aceRemembered=false)
     }
-    private val handshakeLimit=90_000L
+    private val handshakeLimit=155_000L
     private var aceTimeout:Runnable?=null
     private fun stopRadio(){
+        chooser?.dismiss();chooser=null
         currentAceKey=null
         aceTimeout?.let(main::removeCallbacks);aceTimeout=null;aceLinking=false
         val pending=aceHandshake;val radio=aceRadio;aceHandshake=null;aceRadio=null
@@ -144,11 +162,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     }
     private var aceConsentDialog:AlertDialog?=null
     private fun aceAllowed()=AcePrivacyPolicy.allowed(BuildConfig.PRIVATE_CAMERA_EDITION,AceSdkBinding.available,prefs.getInt(AcePrivacyPolicy.PREF_KEY,0))
-    fun firstAcePrivacy(){
-        if(!BuildConfig.PRIVATE_CAMERA_EDITION||!AceSdkBinding.available||act.isFinishing||act.isDestroyed)return
-        if(prefs.getInt(AcePrivacyPolicy.SEEN_KEY,0)!=AcePrivacyPolicy.NOTICE_REVISION)showAcePrivacy()
-    }
-    private fun showAcePrivacy(){
+    private fun showAcePrivacy(onAccepted:(()->Unit)?=null){
         if(!BuildConfig.PRIVATE_CAMERA_EDITION||!AceSdkBinding.available||act.isFinishing||act.isDestroyed||aceConsentDialog?.isShowing==true)return
         val accepted=aceAllowed()
         fun rememberDecision(allow:Boolean){
@@ -157,6 +171,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
             // Gate uses in-memory SharedPreferences immediately. Never accept without explicit choice.
             edit.apply()
             if(!allow){forgetAce();if(aceRadio!=null||aceLinking)reset()}
+            if(allow&&onAccepted!=null){main.post{if(foreground&&!stop.get())onAccepted()};return}
             say(if(allow)"已记录影石 SDK 同意。仅在您主动连接时启动。" else "影石 SDK 功能未启用；目录和其他相机功能仍可用。")
         }
         val msg=AcePrivacyPolicy.DISCLOSURE+(if(accepted)"\n\n当前已同意。若撤回，将清除记住的相机并关闭正在使用的影石无线会话；如需立即停止已初始化 SDK 的整个进程，请退出并通过系统停止本应用。" else "\n\n只有选择同意后才允许启动影石 SDK，不同意也可继续使用其他功能。")
@@ -177,15 +192,32 @@ internal class LensController(private val act:MainActivity,private val pick:()->
                 .onFailure{say("无法打开浏览器。请手动访问影石官网隐私政策。")}
         }
     }
-    private fun connectAce(remember:Boolean=false,expected:String?=null,automatic:Network?=null){
+    private fun connectAce(remember:Boolean=false,expected:String?=null,automatic:Network?=null,discovery:Boolean=false){
         if(!foreground || cancellation.isNotEmpty() || !state.aceMayConnectWifi())return
-        if(!aceAllowed()){if(automatic==null)showAcePrivacy();return}
+        if(!aceAllowed()){
+            val generation=sessionGeneration.get()
+            if(automatic==null&&!discovery)showAcePrivacy{if(valid(generation))connectAce(remember,expected)}
+            return
+        }
+        if(!act.wifiOn()&&automatic==null&&!discovery){
+            val generation=sessionGeneration.get()
+            searched=true
+            stopAceWatch()
+            act.enableWifi{enabled->
+                if(valid(generation)&&foreground&&state.aceMayConnectWifi()){
+                    if(enabled&&act.wifiOn())connectAce(remember,expected)
+                    else say("连接相机需要开启 Wi-Fi")
+                }
+            }
+            return
+        }
         stopAceWatch()
-        val g=reset();aceLinking=true
+        searched=true
+        val g=reset();aceLinking=true;searchingFromPage=acePageVisible
         state=state.copy(status=null,connection=state.connection.copy(name="Insta360 Ace Pro",busy=true,
-            status="等待机身授权",detail="请先连接相机 Wi-Fi，并在机身确认读取"))
+            status="正在准备连接",detail=""))
         fun failure(reason:String){
-            if(valid(g)){reset();state=state.copy(connectionFailure=true,status=reason);watchAce()}
+            if(valid(g)){autoAce.pause();reset();state=state.copy(connectionFailure=true,status=reason)}
         }
         val timeout=Runnable{if(valid(g)&&aceLinking)failure(
             if(aceRadio==null)"相机连接超时，请确认机身授权" else "读取首屏目录超时，请检查相机和存储卡后重试"
@@ -198,12 +230,32 @@ internal class LensController(private val act:MainActivity,private val pick:()->
                 failure("未取得影石无线连接授权");return
             }
             try {
-                val selected=AceHotspot.select(connectivity,automatic!=null)
-                if(selected==null || (automatic!=null && automatic!=selected)){
-                    failure("请先在手机 Wi-Fi 设置中连上相机热点");return
-                }
-                autoAce.mark(selected.networkHandle)
-                aceHandshake=AceRadioClient(app,selected,expected){result->
+                val selected=AceHotspot.select(connectivity,true)
+                if(automatic!=null && automatic!=selected){failure("相机热点已断开");return}
+                if(selected==null){
+                    val missing=nearbyPermissions()
+                    if(missing.isNotEmpty()){
+                        if(discovery){failure("需要附近设备权限");return}
+                        act.requestNearby(missing.toTypedArray()){ok->
+                            if(ok&&nearbyPermissions().isEmpty())launch() else failure("请允许访问附近设备，或手动连接相机热点")
+                        }
+                        return
+                    }
+                    if(!bluetoothOn()){
+                        if(discovery){failure("请打开蓝牙");return}
+                        act.enableBluetooth{if(it&&bluetoothOn())launch() else failure("请打开蓝牙，或手动连接相机热点")}
+                        return
+                    }
+                }else autoAce.mark(selected.networkHandle)
+                aceHandshake=AceRadioClient(app,selected,
+                    {step->if(valid(g)&&aceLinking)state=state.copy(connection=state.connection.copy(status=step))},
+                    {names,answer->
+                        if(valid(g)&&foreground&&aceLinking){
+                            chooser=AlertDialog.Builder(act).setTitle("选择相机")
+                                .setItems(names.toTypedArray()){_,i->answer(i)}
+                                .setOnCancelListener{if(valid(g)){autoAce.pause();reset()}}.show()
+                        }
+                    },expected){result->
                     val link=result.getOrNull()
                     val key=link?.fingerprint
                     if(!valid(g) || !foreground || !aceAllowed() || !AcePairing.accepts(expected,key) || link==null){
@@ -1195,9 +1247,10 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     }
     fun dispatch(e:LensAction){try{when(e){
         is LensAction.ChooseCamera->chooseFamily(e.family)
+        LensAction.ReconnectAce->pairedKey()?.let{connectAce(expected=it)}
         is LensAction.ConnectAceWifi->connectAce(remember=e.remember)
         LensAction.ForgetAce->{if(!state.connection.busy){forgetAce();say("已忘记相机，自动连接已关闭")}}
-        is LensAction.AcePageVisible->{acePageVisible=e.visible;watchAce()}
+        is LensAction.AcePageVisible->{acePageVisible=e.visible;if(!e.visible&&searchingFromPage&&aceLinking&&aceRadio==null){reset()};watchAce()}
         LensAction.OpenDirectorySource->{if(cancellation.isEmpty()&&!state.connection.busy){chooseFamily(CameraFamily.INSTA_ACE_PRO);pickAce()}else say("请先完成当前任务")}
         LensAction.ConnectUsbSource->{if(cancellation.isEmpty()&&!state.connection.busy){chooseFamily(CameraFamily.CANON_R50);connect(ConnectMethod.USB,null)}else say("请先完成当前任务")}
         LensAction.ReconcileTransfers->reconcileTransfers()
@@ -1243,6 +1296,17 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         LensAction.RepairDirectoryAccess->{if(cancellation.isNotEmpty())say("请先完成当前传输")else repairPicker()}
         LensAction.ManageHistoricalDirectories->manageHistoricalDirectories()
         LensAction.ClearCache->work{cacheEpoch.incrementAndGet();val hd=File(app.cacheDir,"lens-detail");hd.listFiles()?.filter{it.isFile&&it.canonicalFile.parentFile==hd.canonicalFile}?.forEach{it.delete()};previewFiles.clear();AndroidShare(app).cleanExpired(false);ui{cached.clear();stopPreviewRequests(true);state=state.copy(cameraPreviews=emptyMap(),camera=state.camera.map{p->p.copy(previewUri=p.detailUri?.takeUnless{it.startsWith("file:")},detailUri=p.detailUri?.takeUnless{it.startsWith("file:")})},cacheStatus="已清理缩略图；公开原图和有效分享不变");say("缓存已清理");visiblePreviews(visiblePreviewIds)}}
+        LensAction.DismissUpdate->dismissUpdate()
+        LensAction.OpenReleases->{dismissUpdate();act.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(ReleaseUpdates.PAGE)).addCategory(Intent.CATEGORY_BROWSABLE))}
+        LensAction.LocalPackage->{dismissUpdate();act.pickUpdate()}
+        LensAction.DownloadRelease->offered?.let{asset->
+            dismissUpdate()
+            if(LocalApkUpdates(app).canRequestInstall())downloadUpdate(asset)
+            else{
+                pendingRelease=asset
+                runCatching{act.requestInstallAccess()}.onFailure{pendingRelease=null;say("无法打开系统授权设置")}
+            }
+        }
         LensAction.CheckUpdate->checkRelease()
         LensAction.AcePrivacy->showAcePrivacy()
         LensAction.ClearStatus->state=state.copy(status=null)
@@ -1258,45 +1322,27 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         }
         return AlertDialog.Builder(act,if(dark)R.style.LensUpdateDialogDark else R.style.LensUpdateDialogLight)
     }
-    private var checkingRelease=false
+    private var offered:ReleaseAsset?=null
+    private var checkEpoch=0L
     private var pendingRelease:ReleaseAsset?=null
+    private fun dismissUpdate(){
+        checkEpoch++
+        offered=null
+        state=state.copy(updatePanel=null)
+    }
     private fun checkRelease(){
-        if(act.isDestroyed||act.isFinishing||checkingRelease||ReleaseDownload.task!=null||pendingRelease!=null)return
+        if(act.isDestroyed||act.isFinishing||state.updatePanel!=null||ReleaseDownload.task!=null||pendingRelease!=null)return
         val edition=ReleaseAssetRules.edition(BuildConfig.PRIVATE_CAMERA_EDITION,app.packageName)
-        val dialog=updateDialogBuilder().setTitle("软件更新")
-            .setMessage("正在检查更新…").setNegativeButton("取消",null).show()
-        checkingRelease=true
+        val ticket=++checkEpoch
+        state=state.copy(updatePanel=UpdatePanel("正在检查更新","",checking=true))
         work{
             val r=ReleaseUpdates.query(BuildConfig.VERSION_NAME,edition)
             ui{
-                checkingRelease=false
-                if(!dialog.isShowing||act.isDestroyed||act.isFinishing)return@ui
-                dialog.dismiss()
-                val asset=r.asset
-                if(asset!=null && ReleaseAssetRules.validFor(asset,edition)){
-                    val size="%.1f MB".format(java.util.Locale.ROOT,asset.bytes/1_000_000.0)
-                    val notes=r.notes.ifBlank{"此版本未提供更新说明。"}
-                    updateDialogBuilder().setTitle("LensFlow ${asset.tag}")
-                        .setMessage("当前版本 ${BuildConfig.VERSION_NAME} · $size\n\n$notes")
-                        .setNegativeButton("稍后",null)
-                        .setPositiveButton("立即更新"){_,_->
-                            if(LocalApkUpdates(app).canRequestInstall())downloadUpdate(asset)
-                            else{
-                                pendingRelease=asset
-                                runCatching{act.requestInstallAccess()}.onFailure{
-                                    pendingRelease=null
-                                    say("无法打开系统授权设置")
-                                }
-                            }
-                        }.show()
-                }else{
-                    updateDialogBuilder().setTitle("软件更新").setMessage(r.text)
-                        .setNeutralButton("官方发布页"){_,_->runCatching{
-                            act.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(ReleaseUpdates.PAGE)).addCategory(Intent.CATEGORY_BROWSABLE))
-                        }.onFailure{say("无法打开浏览器")}}
-                        .setNegativeButton("本地 APK"){_,_->act.pickUpdate()}
-                        .setPositiveButton("完成",null).show()
-                }
+                if(ticket!=checkEpoch||act.isDestroyed||act.isFinishing)return@ui
+                val asset=r.asset?.takeIf{ReleaseAssetRules.validFor(it,edition)}
+                offered=asset
+                state=state.copy(updatePanel=if(asset==null)UpdatePanel("软件更新",r.text)
+                    else UpdatePanel("LensFlow "+asset.tag,releaseCopy(r.notes),"%.1f MB".format(java.util.Locale.ROOT,asset.bytes/1_000_000.0)))
             }
         }
     }
@@ -1331,7 +1377,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
             return
         }
         val asset=t.asset
-        val dialog=progressDialog?:updateDialogBuilder().setTitle("下载${if(asset.edition==ReleaseEdition.FULL)"完整版" else "公版"}更新 ${asset.tag}")
+        val dialog=progressDialog?:updateDialogBuilder().setTitle("正在下载 ${asset.tag}")
             .setMessage("正在等待下载…").setNegativeButton("取消"){_,_->t.cancelled.set(true)}
             .setOnCancelListener{t.cancelled.set(true)}.show().also{progressDialog=it}
         if(t.candidate==null){

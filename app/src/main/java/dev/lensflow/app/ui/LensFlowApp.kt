@@ -58,7 +58,7 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
     val scheme=if(dark) darkColorScheme(primary=ink.accent,onPrimary=ink.onAccent,background=ink.bg,onBackground=ink.fg,surface=ink.panel,onSurface=ink.fg)
     else lightColorScheme(primary=ink.accent,onPrimary=ink.onAccent,background=ink.bg,onBackground=ink.fg,surface=ink.panel,onSurface=ink.fg)
     MaterialTheme(colorScheme=scheme) {
-        CompositionLocalProvider(LocalInk provides ink){LensBody(model,onAction)}
+        CompositionLocalProvider(LocalInk provides ink){LensBody(model,onAction);model.updatePanel?.let{UpdateWindow(it,onAction)}}
     }
 }
 
@@ -369,7 +369,7 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
                     val ace=src==Source.CAMERA && m.cameraFamily==CameraFamily.INSTA_ACE_PRO
                     if(src==Source.CAMERA && photos.isEmpty() && BuildConfig.PRIVATE_CAMERA_EDITION && (!m.sourceReadable()||m.connection.busy)) {
                         CameraLanding(m,dockInset,{sheet=Sheet.CONNECTION},{
-                            if(m.aceMayConnectWifi())wirelessPrompt=true else sheet=Sheet.CONNECTION
+                            if(m.aceMayConnectWifi()&&m.aceRemembered)send(LensAction.ReconnectAce) else if(m.aceMayConnectWifi())wirelessPrompt=true else sheet=Sheet.CONNECTION
                         },{send(LensAction.Disconnect)})
                     }
                     else if(list.isEmpty() && src==Source.CAMERA && !BuildConfig.PRIVATE_CAMERA_EDITION && !m.sourceReadable()&&!m.connection.busy && photos.isEmpty()) EmptyPage("浏览相机素材","选择手机或读卡器中的拍摄目录，或通过 USB 连接相机。","选择素材文件夹",icon="camera",bottom=dockInset,secondary="连接 USB",onSecondary={send(LensAction.ConnectUsbSource)}){send(LensAction.OpenDirectorySource)}

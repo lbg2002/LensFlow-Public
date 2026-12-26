@@ -18,6 +18,24 @@ class MainActivity:ComponentActivity(){
     private val tree=registerForActivityResult(ActivityResultContracts.OpenDocumentTree()){ uri:Uri?->if(uri!=null&&::ctl.isInitialized)ctl.chooseTree(uri)}
     private val repairTree=registerForActivityResult(ActivityResultContracts.OpenDocumentTree()){ uri:Uri?->if(uri!=null&&::ctl.isInitialized)ctl.chooseTree(uri,repair=true)}
     private val permission=LanPermissionRequest()
+    private val wifiPanel=registerForActivityResult(ActivityResultContracts.StartActivityForResult()){
+        permission.receive(wifiOn())
+    }
+    fun wifiOn()=applicationContext.getSystemService(android.net.wifi.WifiManager::class.java)?.isWifiEnabled==true
+    fun enableWifi(done:(Boolean)->Unit)=permission.request(done){
+        wifiPanel.launch(android.content.Intent(android.provider.Settings.Panel.ACTION_WIFI))
+    }
+    private val nearby=registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()){
+        permission.receive(it.isNotEmpty()&&it.values.all{granted->granted})
+    }
+    private val bluetooth=registerForActivityResult(ActivityResultContracts.StartActivityForResult()){
+        permission.receive(it.resultCode==RESULT_OK)
+    }
+    fun requestNearby(names:Array<String>,done:(Boolean)->Unit)=permission.request(done){nearby.launch(names)}
+    @android.annotation.SuppressLint("MissingPermission")
+    fun enableBluetooth(done:(Boolean)->Unit)=permission.request(done){
+        bluetooth.launch(android.content.Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_ENABLE))
+    }
     private val lan=registerForActivityResult(ActivityResultContracts.RequestPermission()){permission.receive(it)}
     fun requestLan(permission:String,result:(Boolean)->Unit){this.permission.request(result){lan.launch(permission)}}
     private val updates=registerForActivityResult(ActivityResultContracts.OpenDocument()){u:Uri?->if(u!=null && ::ctl.isInitialized)ctl.inspectUpdate(u)}
@@ -38,7 +56,7 @@ class MainActivity:ComponentActivity(){
         if(intent?.action=="dev.lensflow.VIEW_IMPORTED_BATCH")ctl.viewImportedBatch(ImportedBatchTicket.consume(intent.getStringExtra("ticket")))
         ctl.start()
     }
-    override fun onResume(){super.onResume();if(::ctl.isInitialized){ctl.resumeForeground();permission.resume();ctl.reloadLocal();ctl.firstAcePrivacy()}}
+    override fun onResume(){super.onResume();if(::ctl.isInitialized){ctl.resumeForeground();permission.resume();ctl.reloadLocal()}}
     override fun onPause(){permission.pause();if(::ctl.isInitialized){ctl.pauseUpdates();ctl.cancelPendingShare()};super.onPause()}
     override fun onStop(){if(::ctl.isInitialized)ctl.pauseForeground();super.onStop()}
     override fun onDestroy(){permission.clear();if(::ctl.isInitialized)ctl.close();super.onDestroy()}
