@@ -43,8 +43,8 @@ internal class AceRadioService : Service() {
             }
             main.post {
                 if (closed.get()) return@post
-                val network = Network.fromNetworkHandle(handle)
                 try {
+                    val network = Network.fromNetworkHandle(handle)
                     pending = AceSdkBinding.connect(application, network, expected) { result ->
                         val current = result.getOrNull()
                         if (current == null) {

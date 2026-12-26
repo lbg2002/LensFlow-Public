@@ -17,9 +17,9 @@ class MainActivity:ComponentActivity(){
     }){ uri:Uri?->if(::ctl.isInitialized)ctl.onAceDirectoryPicked(uri)}
     private val tree=registerForActivityResult(ActivityResultContracts.OpenDocumentTree()){ uri:Uri?->if(uri!=null&&::ctl.isInitialized)ctl.chooseTree(uri)}
     private val repairTree=registerForActivityResult(ActivityResultContracts.OpenDocumentTree()){ uri:Uri?->if(uri!=null&&::ctl.isInitialized)ctl.chooseTree(uri,repair=true)}
-    private var permissionResult:((Boolean)->Unit)?=null
-    private val lan=registerForActivityResult(ActivityResultContracts.RequestPermission()){permissionResult?.invoke(it);permissionResult=null}
-    fun requestLan(permission:String,result:(Boolean)->Unit){permissionResult=result;lan.launch(permission)}
+    private val permission=LanPermissionRequest()
+    private val lan=registerForActivityResult(ActivityResultContracts.RequestPermission()){permission.receive(it)}
+    fun requestLan(permission:String,result:(Boolean)->Unit){this.permission.request(result){lan.launch(permission)}}
     private val updates=registerForActivityResult(ActivityResultContracts.OpenDocument()){u:Uri?->if(u!=null && ::ctl.isInitialized)ctl.inspectUpdate(u)}
     fun pickUpdate(){updates.launch(arrayOf("application/vnd.android.package-archive"))}
     private val trashResult=registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()){ if(::ctl.isInitialized)ctl.reloadLocal() }
@@ -32,8 +32,8 @@ class MainActivity:ComponentActivity(){
         if(intent?.action=="dev.lensflow.VIEW_IMPORTED_BATCH")ctl.viewImportedBatch(ImportedBatchTicket.consume(intent.getStringExtra("ticket")))
         ctl.start()
     }
-    override fun onResume(){super.onResume();if(::ctl.isInitialized){ctl.resumeForeground();ctl.reloadLocal();ctl.firstAcePrivacy()}}
-    override fun onPause(){if(::ctl.isInitialized)ctl.cancelPendingShare();super.onPause()}
+    override fun onResume(){super.onResume();if(::ctl.isInitialized){ctl.resumeForeground();permission.resume();ctl.reloadLocal();ctl.firstAcePrivacy()}}
+    override fun onPause(){permission.pause();if(::ctl.isInitialized)ctl.cancelPendingShare();super.onPause()}
     override fun onStop(){if(::ctl.isInitialized)ctl.pauseForeground();super.onStop()}
-    override fun onDestroy(){if(::ctl.isInitialized)ctl.close();super.onDestroy()}
+    override fun onDestroy(){permission.clear();if(::ctl.isInitialized)ctl.close();super.onDestroy()}
 }

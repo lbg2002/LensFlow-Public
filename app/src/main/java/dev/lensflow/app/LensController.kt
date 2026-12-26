@@ -110,9 +110,14 @@ internal class LensController(private val act:MainActivity,private val pick:()->
                 if(listener!==this || !foreground || !acePageVisible || stop.get() ||
                     !state.aceMayConnectWifi() || !aceAllowed() || pendingAcePicker!=null ||
                     cancellation.isNotEmpty() || !AceHotspot.matches(lp))return
-                val key=pairedKey() ?: return
-                if(runCatching{AceHotspot.select(connectivity,true)}.getOrNull()!=network)return
-                if(autoAce.begin(network.networkHandle))connectAce(expected=key,automatic=network)
+                // Query the current network after the framework callback, then recheck ownership.
+                main.post {
+                    if(listener!==this || !foreground || !acePageVisible || !state.aceMayConnectWifi() ||
+                        stop.get() || cancellation.isNotEmpty() || pendingAcePicker!=null || !aceAllowed())return@post
+                    val key=pairedKey() ?: return@post
+                    if(runCatching{AceHotspot.select(connectivity,true)}.getOrNull()!=network)return@post
+                    if(autoAce.begin(network.networkHandle))connectAce(expected=key,automatic=network)
+                }
             }
             override fun onLost(network:Network){
                 if(listener===this)autoAce.lost(network.networkHandle)
@@ -182,7 +187,9 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         fun failure(reason:String){
             if(valid(g)){reset();say(reason);watchAce()}
         }
-        val timeout=Runnable{if(valid(g)&&aceLinking)failure("相机连接超时，请确认机身授权")}
+        val timeout=Runnable{if(valid(g)&&aceLinking)failure(
+            if(aceRadio==null)"相机连接超时，请确认机身授权" else "读取首屏目录超时，请检查相机和存储卡后重试"
+        )}
         aceTimeout=timeout;main.postDelayed(timeout,handshakeLimit)
         fun launch(){
             if(!valid(g))return
@@ -203,7 +210,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
                         link?.close()
                         failure(result.exceptionOrNull()?.message ?: "相机身份或授权已变化")
                     }else{
-                        aceTimeout?.let(main::removeCallbacks);aceTimeout=null;aceLinking=false
+                        // Keep the deadline until the first verified catalog has arrived.
                         val session=AceWirelessReadPort(link)
                         aceRadio=session;reader=session;currentAceKey=key
                         session.setOnLost{main.post{if(valid(g)&&aceRadio===session){
@@ -279,6 +286,11 @@ internal class LensController(private val act:MainActivity,private val pick:()->
             val page=s.nextPage(36);val replaced=page.items.mapTo(hashSetOf()){it.ref};val all=LinkedHashMap(prior.filterValues{it.ref !in replaced});for(a in page.items)all[assetId(a)]=a
             val photos=mergePage(p,page.items,radio=true);val more=page.more&&all.size<3600
             ui{if(valid(g) && aceRadio===s && aceAllowed()){
+                if(first){
+                    aceTimeout?.let(main::removeCallbacks)
+                    aceTimeout=null
+                    aceLinking=false
+                }
                 if(rememberKey!=null && rememberKey==currentAceKey){
                     prefs.edit().putString(AcePairing.PREF,rememberKey).apply()
                     autoAce.enable()
