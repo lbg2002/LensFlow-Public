@@ -133,6 +133,7 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
     var pickedMembers by remember{mutableStateOf<Map<String,Set<String>>>(emptyMap())}
     var selecting by remember { mutableStateOf(false) }
     var compare by remember { mutableStateOf(false) }
+    var wirelessPrompt by remember(m.cameraFamily){mutableStateOf(false)}
     var sheet by remember { mutableStateOf<Sheet?>(null) }
     var hint by remember { mutableStateOf<String?>(null) }
     var deviceMenu by remember { mutableStateOf(false) }
@@ -307,7 +308,7 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
                                     }
                                     // Live two-line Apple status subtitle (tappable to manage connection)
                                     val statusText=if(m.aceFolderLabel!=null)"只读 · ${m.aceFolderLabel}" else if(m.cameraFamily==CameraFamily.INSTA_ACE_PRO)m.aceSourceStatus() else if(m.connection.demo)"演示相机 · 只读" else m.connection.status
-                                    val dotColor=when{m.sourceReadable()->I.safe;m.connection.busy->Color(0xffff9f0a);else->I.sub.copy(alpha=.6f)}
+                                    val dotColor=when{m.connection.busy->I.accent;m.sourceReadable()->I.safe;else->I.sub.copy(alpha=.6f)}
                                     Row(Modifier.clip(CircleShape).clickable(role=Role.Button){sheet=Sheet.CONNECTION}.padding(vertical=2.dp,horizontal=2.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
                                         StatusDot(dotColor)
                                         Text(statusText,color=I.sub,fontSize=12.sp,fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis)
@@ -366,7 +367,12 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
                         Micro("离线目录 · 未核对相机当前状态",Modifier.padding(start=18.dp,bottom=4.dp))
 
                     val ace=src==Source.CAMERA && m.cameraFamily==CameraFamily.INSTA_ACE_PRO
-                    if(list.isEmpty() && src==Source.CAMERA && !BuildConfig.PRIVATE_CAMERA_EDITION && !m.sourceReadable()&&!m.connection.busy && photos.isEmpty()) EmptyPage("浏览相机素材","选择手机或读卡器中的拍摄目录，或通过 USB 连接相机。","选择素材文件夹",icon="camera",bottom=dockInset,secondary="连接 USB",onSecondary={send(LensAction.ConnectUsbSource)}){send(LensAction.OpenDirectorySource)}
+                    if(src==Source.CAMERA && photos.isEmpty() && BuildConfig.PRIVATE_CAMERA_EDITION && (!m.sourceReadable()||m.connection.busy)) {
+                        CameraLanding(m,dockInset,{sheet=Sheet.CONNECTION},{
+                            if(m.aceMayConnectWifi())wirelessPrompt=true else sheet=Sheet.CONNECTION
+                        },{send(LensAction.Disconnect)})
+                    }
+                    else if(list.isEmpty() && src==Source.CAMERA && !BuildConfig.PRIVATE_CAMERA_EDITION && !m.sourceReadable()&&!m.connection.busy && photos.isEmpty()) EmptyPage("浏览相机素材","选择手机或读卡器中的拍摄目录，或通过 USB 连接相机。","选择素材文件夹",icon="camera",bottom=dockInset,secondary="连接 USB",onSecondary={send(LensAction.ConnectUsbSource)}){send(LensAction.OpenDirectorySource)}
                     else if(list.isEmpty() && ace) EmptyPage(
                         if(m.connection.busy)"正在读取素材" else if(!m.sourceReadable())"浏览 Ace Pro 素材" else if(filter!=Filter.ALL||query.isNotBlank())"本页没有匹配素材" else "未找到可管理的素材",
                         m.aceFolderLabel ?: if(m.aceWireless())"相机只读相册" else if(m.aceSdkAvailable)"连接相机 Wi-Fi，或选择素材文件夹。" else "选择手机或读卡器中的拍摄目录。",
@@ -375,7 +381,7 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
                     ){ when{m.aceHasMore->send(LensAction.MoreAce);photos.isNotEmpty()->{filter=Filter.ALL;query=""};m.aceWireless()->sheet=Sheet.CONNECTION;m.sourceReadable()->send(LensAction.Refresh);else->sheet=Sheet.CONNECTION} }
                     else if(list.isEmpty()) EmptyPage(
                         if(photos.isNotEmpty())"没有匹配照片" else if(tab==Tab.LOCAL && m.localLoading)"正在读取本地相册" else if(tab==Tab.LOCAL)"本地相册为空" else if(m.connection.busy)"正在连接相机" else if(m.connection.online)"未读取到照片" else "连接你的 EOS R50",
-                        if(photos.isNotEmpty())"调整筛选条件，再看看。" else if(tab==Tab.LOCAL)"导入或下载后，断开相机也能阅片。" else if(m.demoAvailable)"连接相机，或打开明确标记的演示图库。" else "连接相机，按需查看卡中照片。",
+                        if(photos.isNotEmpty())"调整筛选条件，再看看。" else if(tab==Tab.LOCAL)"" else if(m.demoAvailable)"连接相机，或打开明确标记的演示图库。" else "连接相机，按需查看卡中照片。",
                         if(src==Source.CAMERA&&m.aceHasMore)"继续读取" else if(photos.isNotEmpty())"清除筛选" else if(tab==Tab.LOCAL)"导入素材" else "相机连接",enabled=!(if(tab==Tab.LOCAL)m.localLoading else m.connection.busy),icon=if(tab==Tab.LOCAL)"local" else "camera",loading=if(tab==Tab.LOCAL)m.localLoading else m.connection.busy,bottom=dockInset){
                             when {src==Source.CAMERA&&m.aceHasMore->send(LensAction.MoreAce);photos.isNotEmpty()->{filter=Filter.ALL;query=""};tab==Tab.LOCAL->send(LensAction.ImportLocal);else->sheet=Sheet.CONNECTION}
                         }
@@ -437,6 +443,12 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
             }
         }
 
+        if(wirelessPrompt && m.aceMayConnectWifi()) WirelessChoice({wirelessPrompt=false}){
+            wirelessPrompt=false
+            send(LensAction.ConnectAceWifi(it))
+        }
+        LaunchedEffect(m.connection.busy,tab){if(m.connection.busy||tab!=Tab.CAMERA)wirelessPrompt=false}
+        if(tab==Tab.CAMERA && focus==null && !compare) LinkFeedback(m,Modifier.align(Alignment.Center))
         (hint?:m.status)?.let { msg ->
             Glass(Modifier.align(if(focus!=null||compare)Alignment.TopCenter else Alignment.BottomCenter).padding(bottom=if(focus!=null||compare)0.dp else dockInset+6.dp).padding(10.dp),22){
                 Row(Modifier.widthIn(max=460.dp).padding(start=14.dp,end=4.dp),verticalAlignment=Alignment.CenterVertically){
@@ -505,7 +517,7 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
             else SolidPanel(Modifier.size(72.dp),22){Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){Glyph(icon,I.accent,Modifier.size(34.dp))}}
             Spacer(Modifier.height(16.dp))
             Text(title,color=I.fg,fontSize=22.sp,fontWeight=FontWeight.Bold,textAlign=TextAlign.Center)
-            Text(description,Modifier.padding(vertical=12.dp),color=I.sub,fontSize=14.sp,lineHeight=20.sp,textAlign=TextAlign.Center)
+            if(description.isBlank())Spacer(Modifier.height(16.dp)) else Text(description,Modifier.padding(vertical=12.dp),color=I.sub,fontSize=14.sp,lineHeight=20.sp,textAlign=TextAlign.Center)
             if(!loading){
                 Act(action,click,enabled=enabled,primary=true)
                 secondary?.let{Spacer(Modifier.height(8.dp));TextButton(onClick=onSecondary){Text(it,color=I.accent,fontWeight=FontWeight.Medium)}}

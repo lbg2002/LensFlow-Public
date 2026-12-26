@@ -151,32 +151,30 @@ private fun glassLabel(t:GlassChoice)=if(t==GlassChoice.SAVER)"降低透明度" 
                     if(m.cameraFamily==CameraFamily.INSTA_ACE_PRO){
                         Text(m.cameraFamily.title,color=I.fg,fontWeight=FontWeight.Bold)
                         m.aceFolderLabel?.let{Body("当前文件夹 · "+it)}
-                        if(m.connection.detail.isNotBlank())Body(m.connection.detail)
+                        if(m.connection.detail.isNotBlank()&&!m.aceWireless())Body(m.connection.detail)
                         if(m.sourceReadable()||m.connection.busy) {
-                            if(m.aceWireless())Body("已建立只读无线连接。")
-                            if(m.connection.busy)Act("停止读取或连接",{send(LensAction.Disconnect);dismiss()},modifier=Modifier.fillMaxWidth())
+                            if(m.aceWireless())Body("Wi-Fi · 只读")
+                            if(m.connection.busy)Act("取消",{send(LensAction.Disconnect);dismiss()},modifier=Modifier.fillMaxWidth())
                             else {
-                                Act(if(m.aceWireless())"重新连接" else "刷新当前来源",{send(LensAction.Refresh);dismiss()},primary=true,modifier=Modifier.fillMaxWidth())
-                                Act("关闭当前来源",{send(LensAction.Disconnect);dismiss()},modifier=Modifier.fillMaxWidth())
+                                Act(if(m.aceWireless())"重新连接" else "刷新",{send(LensAction.Refresh);dismiss()},primary=true,modifier=Modifier.fillMaxWidth())
+                                Act("断开",{send(LensAction.Disconnect);dismiss()},modifier=Modifier.fillMaxWidth())
                             }
-                            Body(if(m.aceWireless())"重新连接时会核对机身身份和授权。" else "切换来源前请关闭当前来源。")
                         }else{
                             if(m.aceSdkAvailable){
-                                Body("先连接相机 Wi-Fi，并在机身确认授权。首次使用需同意影石 SDK 隐私说明；不同意仍可读取素材文件夹。")
-                                Act("发起无线连接",{confirmAceWifi=true},enabled=m.aceMayConnectWifi(),primary=true,modifier=Modifier.fillMaxWidth())
+                                Body("请先连接相机 Wi-Fi")
+                                Act("连接 Wi-Fi",{confirmAceWifi=true},enabled=m.aceMayConnectWifi(),primary=true,modifier=Modifier.fillMaxWidth())
                             }else Body("Wi-Fi 直连不可用：此构建未接入获授权的影石 SDK。")
                             Act("选择素材文件夹",{send(LensAction.PickAceDirectory);dismiss()},primary=!m.aceSdkAvailable,modifier=Modifier.fillMaxWidth())
-                            Body("可选手机或读卡器中的拍摄目录。")
                         }
                         if(m.aceRemembered)TextButton(onClick={send(LensAction.ForgetAce)},enabled=!m.connection.busy){
-                            Text("忘记相机并关闭自动连接")
+                            Text("忘记此相机")
                         }
                     }else{
                     Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
                         StatusDot(if(m.connection.online)I.safe else if(m.connection.busy)Color(0xffff9f0a) else I.sub)
                         Text(m.connection.name+" · "+m.connection.status,color=I.fg,fontWeight=FontWeight.SemiBold,fontSize=16.sp)
                     }
-                    if(m.connection.detail.isNotBlank())Body(m.connection.detail)
+                    if(m.connection.detail.isNotBlank()&&!m.aceWireless())Body(m.connection.detail)
                     var address by remember{mutableStateOf("")}
                     if(m.connection.online||m.connection.busy){Act(if(m.connection.busy)"停止连接" else "断开连接",{send(LensAction.Disconnect);dismiss()},modifier=Modifier.fillMaxWidth())}
                     else {
@@ -367,23 +365,10 @@ private fun glassLabel(t:GlassChoice)=if(t==GlassChoice.SAVER)"降低透明度" 
             }
         }
     }
-    if(confirmAceWifi) {
-        AlertDialog(
-            onDismissRequest={confirmAceWifi=false},
-            title={Text("允许无线只读连接？")},
-            text={Text("请仅使用相机热点，其他设备可能看到传输内容。记住后将用机身指纹替换上次记录，手机连上相机热点时，回到相机页会自动核对机身和授权。不保存 Wi-Fi 密码。")},
-            dismissButton={
-                TextButton(onClick={confirmAceWifi=false}){Text("取消")}
-                TextButton(onClick={
-                    confirmAceWifi=false
-                    if(m.aceMayConnectWifi()){send(LensAction.ConnectAceWifi(false));dismiss()}
-                },enabled=m.aceMayConnectWifi()){Text("仅本次允许")}
-            },
-            confirmButton={TextButton(onClick={
-                confirmAceWifi=false
-                if(m.aceMayConnectWifi()){send(LensAction.ConnectAceWifi(true));dismiss()}
-            },enabled=m.aceMayConnectWifi()){Text("记住并连接")}}
-        )
+    if(confirmAceWifi && m.aceMayConnectWifi())WirelessChoice({confirmAceWifi=false}){
+        confirmAceWifi=false
+        send(LensAction.ConnectAceWifi(it))
+        dismiss()
     }
 
 }

@@ -185,7 +185,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         state=state.copy(status=null,connection=state.connection.copy(name="Insta360 Ace Pro",busy=true,
             status="等待机身授权",detail="请先连接相机 Wi-Fi，并在机身确认读取"))
         fun failure(reason:String){
-            if(valid(g)){reset();say(reason);watchAce()}
+            if(valid(g)){reset();state=state.copy(connectionFailure=true,status=reason);watchAce()}
         }
         val timeout=Runnable{if(valid(g)&&aceLinking)failure(
             if(aceRadio==null)"相机连接超时，请确认机身授权" else "读取首屏目录超时，请检查相机和存储卡后重试"
@@ -299,7 +299,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
                 camera=all;state=state.copy(camera=photos,aceHasMore=more,cameraRevision=state.cameraRevision+1,
                 connection=state.connection.copy(online=true,busy=false,status="已授权，只读",detail="Ace Pro · 只读 Wi-Fi"),
                 status=if(page.capped||page.more&&!more)"目录达到本轮安全上限" else null)}}
-        }catch(e:Exception){ui{if(valid(g)){reset();say("无线目录发生变化或连接中断，请重连；未修改相机");watchAce()}}}}
+        }catch(e:Exception){ui{if(valid(g)){reset();state=state.copy(connectionFailure=true,status="连接已中断，请重试");watchAce()}}}}
     }
     private var pendingAcePicker:Long?=null
     private var aceTree:Uri?=null
@@ -613,7 +613,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         cancelOwnedTransfers();requested.clear();cached.clear();saved.clear();manualPairs.clear();splitPairs.clear();retryGroup.clear()
         val prior=usb;usb=null;usbKey=null;reader=null;demo=null;camera=emptyMap()
         if(prior!=null)work {prior.close()}
-        state=state.copy(aceFolderLabel=null,aceHasMore=false,cameraPreviews=emptyMap(),burstCandidateIds=if(state.burstSource==Source.CAMERA)emptySet()else state.burstCandidateIds,burstLoading=false,playback=null,connection=LensConnection(usbEnabled=true,wifiEnabled=BuildConfig.PRIVATE_CAMERA_EDITION,wifiAlbumEnabled=ApprovedWifiProfiles.active!=null),deleteReview=null,cameraRevision=state.cameraRevision+1,cameraEpoch=state.cameraEpoch+1,camera=if(state.cameraFamily==CameraFamily.INSTA_ACE_PRO)emptyList() else state.camera.map{ it.copy(previewLabel="离线缓存",members=it.members.map{m->m.copy(readable=false,deleteAllowed=false)}) })
+        state=state.copy(connectionFailure=false,aceFolderLabel=null,aceHasMore=false,cameraPreviews=emptyMap(),burstCandidateIds=if(state.burstSource==Source.CAMERA)emptySet()else state.burstCandidateIds,burstLoading=false,playback=null,connection=LensConnection(usbEnabled=true,wifiEnabled=BuildConfig.PRIVATE_CAMERA_EDITION,wifiAlbumEnabled=ApprovedWifiProfiles.active!=null),deleteReview=null,cameraRevision=state.cameraRevision+1,cameraEpoch=state.cameraEpoch+1,camera=if(state.cameraFamily==CameraFamily.INSTA_ACE_PRO)emptyList() else state.camera.map{ it.copy(previewLabel="离线缓存",members=it.members.map{m->m.copy(readable=false,deleteAllowed=false)}) })
         return g
     }
     private fun favoriteKey(a:Asset)=a.sourceSha256?.lowercase()?.let{"sha256:$it"}?:assetId(a)
@@ -696,7 +696,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
             ConnectMethod.WIFI_READ_ONLY->connectWifiAlbum(g,address)
         }
     }
-    private fun fail(g:Long,s:String){if(valid(g)){wifiForegroundAttempt=false;state=state.copy(connection=state.connection.copy(busy=false,online=false,status="未连接",detail=s),status=s)}}
+    private fun fail(g:Long,s:String){if(valid(g)){wifiForegroundAttempt=false;state=state.copy(connectionFailure=true,connection=state.connection.copy(busy=false,online=false,status="未连接",detail=s),status=s)}}
     private val detailPending=ConcurrentHashMap.newKeySet<String>()
     private fun loadInfo(source:Source,photoId:String){
         val current=if(source==Source.LOCAL)state.local else state.camera

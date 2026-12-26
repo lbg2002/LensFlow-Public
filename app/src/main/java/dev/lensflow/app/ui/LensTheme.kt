@@ -40,8 +40,8 @@ internal fun palette(dark:Boolean,saver:Boolean)=if(dark)
         fg=Color(0xfff5f5f7),
         sub=Color(0xffaeaeb6),
         line=Color(0xff38383f),
-        accent=Color(0xffc4b8ff),
-        onAccent=Color(0xff1f1640),
+        accent=Color(0xff70b5ff),
+        onAccent=Color(0xff061933),
         danger=Color(0xffff8a93),
         safe=Color(0xff6de0a8),
         dark=true,
@@ -50,11 +50,11 @@ internal fun palette(dark:Boolean,saver:Boolean)=if(dark)
 else Ink(
     bg=Color(0xfff2f2f7),
     panel=Color.White,
-    glass=Color(0xfff7f6fc),
+    glass=Color(0xfff8f9fc),
     fg=Color(0xff1c1c1e),
     sub=Color(0xff63636a),
     line=Color(0xffd8d6e2),
-    accent=Color(0xff5845ac),
+    accent=Color(0xff0066cf),
     onAccent=Color.White,
     danger=Color(0xffb32638),
     safe=Color(0xff007a52),
@@ -186,7 +186,7 @@ else Ink(
         !enabled->c.line.copy(alpha=.38f)
         danger->if(c.dark)Color(0xff9e2c3c) else Color(0xffb32638)
         primary->c.accent
-        else->if(c.dark)c.glass else Color(0xffeae8f4)
+        else->if(c.dark)c.glass else Color(0xffe8edf4)
     }
     val fg=when{
         !enabled->c.sub
