@@ -21,6 +21,12 @@ class MainActivity:ComponentActivity(){
     private val lan=registerForActivityResult(ActivityResultContracts.RequestPermission()){permission.receive(it)}
     fun requestLan(permission:String,result:(Boolean)->Unit){this.permission.request(result){lan.launch(permission)}}
     private val updates=registerForActivityResult(ActivityResultContracts.OpenDocument()){u:Uri?->if(u!=null && ::ctl.isInitialized)ctl.inspectUpdate(u)}
+    private val installAccess=registerForActivityResult(ActivityResultContracts.StartActivityForResult()){
+        if(::ctl.isInitialized)ctl.onInstallAccessResult()
+    }
+    fun requestInstallAccess(){
+        installAccess.launch(android.content.Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+packageName)))
+    }
     fun pickUpdate(){updates.launch(arrayOf("application/vnd.android.package-archive"))}
     private val trashResult=registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()){ if(::ctl.isInitialized)ctl.reloadLocal() }
     fun trash(uris:List<Uri>){if(uris.isNotEmpty()){val pending=android.provider.MediaStore.createTrashRequest(contentResolver,uris,true)

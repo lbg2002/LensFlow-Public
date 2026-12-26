@@ -81,7 +81,7 @@ class LocalApkUpdates(context:Context) {
     }
     fun canRequestInstall():Boolean = runCatching{pm.canRequestPackageInstalls()}.getOrDefault(false)
     fun discard(candidate:UpdateCandidate){io();synchronized(lock){File(root,"${candidate.token}.apk").delete()}}
-    /** Off-main. Invoke ONLY after showing the candidate and obtaining a separate user confirmation.
+    /** Off-main. Invoke ONLY after the user approves the release or confirms a local APK.
      * Activity.startActivity(result) on main opens a SYSTEM installer, never installs silently. */
     @Suppress("DEPRECATION")
     fun prepareInstall(candidate:UpdateCandidate):Intent {

@@ -1260,40 +1260,52 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     }
     private var checkingRelease=false
     private var downloadCancel:AtomicBoolean?=null
+    private var pendingRelease:ReleaseAsset?=null
     private fun checkRelease(){
-        if(act.isDestroyed||act.isFinishing)return
-        val heading="当前版本：${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）\n\n"
+        if(act.isDestroyed||act.isFinishing||checkingRelease||downloadCancel!=null||pendingRelease!=null)return
         val edition=ReleaseAssetRules.edition(BuildConfig.PRIVATE_CAMERA_EDITION,app.packageName)
-        val options=when(edition){
-            ReleaseEdition.FULL->"仅检查并下载完整双相机 ARM64 发行包。"
-            ReleaseEdition.PUBLIC->"仅检查并下载公版发行包。"
-            null->"此安装不支持联网下载，请选择同签名本地 APK。"
-        }+" 预览版不会自动下载。"
-        val dialog=updateDialogBuilder().setTitle("检查软件更新")
-            .setMessage(heading+options+"\n正在核对发布记录。")
-            .setNeutralButton("官方发布页"){_,_->runCatching{
-                act.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(ReleaseUpdates.PAGE)).addCategory(Intent.CATEGORY_BROWSABLE))
-            }.onFailure{say("无法打开浏览器，请手动访问 GitHub 发布页")}}
-            .setNegativeButton("本地 APK"){_,_->act.pickUpdate()}
-            .setPositiveButton("关闭",null).show()
-        if(checkingRelease){dialog.setMessage(heading+"已有检查任务；也可打开发布页或选择本地 APK。");return}
+        val dialog=updateDialogBuilder().setTitle("软件更新")
+            .setMessage("正在检查更新…").setNegativeButton("取消",null).show()
         checkingRelease=true
         work{
             val r=ReleaseUpdates.query(BuildConfig.VERSION_NAME,edition)
             ui{
                 checkingRelease=false
-                say(r.text)
-                if(dialog.isShowing&&!act.isDestroyed&&!act.isFinishing){
-                    val asset=r.asset
-                    dialog.setMessage(heading+r.text+(if(asset!=null)"\n大小：%.2f MB".format(java.util.Locale.ROOT,asset.bytes/1_000_000.0) else ""))
-                    if(asset!=null && ReleaseAssetRules.validFor(asset,edition)){
-                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).apply{
-                            text="下载更新";setOnClickListener{dialog.dismiss();downloadUpdate(asset)}
-                        }
-                    }
+                if(!dialog.isShowing||act.isDestroyed||act.isFinishing)return@ui
+                dialog.dismiss()
+                val asset=r.asset
+                if(asset!=null && ReleaseAssetRules.validFor(asset,edition)){
+                    val size="%.1f MB".format(java.util.Locale.ROOT,asset.bytes/1_000_000.0)
+                    val notes=r.notes.ifBlank{"此版本未提供更新说明。"}
+                    updateDialogBuilder().setTitle("LensFlow ${asset.tag}")
+                        .setMessage("当前版本 ${BuildConfig.VERSION_NAME} · $size\n\n$notes")
+                        .setNegativeButton("稍后",null)
+                        .setPositiveButton("立即更新"){_,_->
+                            if(LocalApkUpdates(app).canRequestInstall())downloadUpdate(asset)
+                            else{
+                                pendingRelease=asset
+                                runCatching{act.requestInstallAccess()}.onFailure{
+                                    pendingRelease=null
+                                    say("无法打开系统授权设置")
+                                }
+                            }
+                        }.show()
+                }else{
+                    updateDialogBuilder().setTitle("软件更新").setMessage(r.text)
+                        .setNeutralButton("官方发布页"){_,_->runCatching{
+                            act.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(ReleaseUpdates.PAGE)).addCategory(Intent.CATEGORY_BROWSABLE))
+                        }.onFailure{say("无法打开浏览器")}}
+                        .setNegativeButton("本地 APK"){_,_->act.pickUpdate()}
+                        .setPositiveButton("完成",null).show()
                 }
             }
         }
+    }
+    fun onInstallAccessResult(){
+        val asset=pendingRelease?:return
+        pendingRelease=null
+        if(LocalApkUpdates(app).canRequestInstall())downloadUpdate(asset)
+        else say("未获得安装授权，更新已取消")
     }
     private fun downloadUpdate(asset:ReleaseAsset){
         val edition=ReleaseAssetRules.edition(BuildConfig.PRIVATE_CAMERA_EDITION,app.packageName)
@@ -1308,22 +1320,32 @@ internal class LensController(private val act:MainActivity,private val pick:()->
                 if(dialog.isShowing)dialog.setMessage("%.2f / %.2f MB（%d%%）".format(java.util.Locale.ROOT,n/1_000_000.0,asset.bytes/1_000_000.0,(100*n/asset.bytes).toInt()))
             }}}
             val candidate=result.getOrNull()
-            if(candidate!=null&&(cancelled.get()||stop.get()))updates.discard(candidate)
+            val installer=result.mapCatching{
+                if(cancelled.get()||stop.get())throw CancellationException()
+                updates.prepareInstall(it)
+            }
+            if(candidate!=null&&installer.isFailure)updates.discard(candidate)
             ui{
                 downloadCancel=null
                 dialog.dismiss()
-                if(candidate!=null&&!cancelled.get()&&!act.isFinishing&&!act.isDestroyed)confirmUpdate(updates,candidate,true)
-                else {if(candidate!=null)work{updates.discard(candidate)};say(if(cancelled.get())"已取消下载" else result.exceptionOrNull()?.message?.take(160)?:"更新未完成")}
+                val intent=installer.getOrNull()
+                if(candidate!=null&&intent!=null){
+                    if(cancelled.get()||!foreground||act.isFinishing||act.isDestroyed)work{updates.discard(candidate)}
+                    else runCatching{act.startActivity(intent)}.onFailure{
+                        work{updates.discard(candidate)}
+                        say("系统未能打开安装界面")
+                    }
+                }else say(if(cancelled.get())"已取消下载" else installer.exceptionOrNull()?.message?.take(160)?:"更新未完成")
             }
         }
     }
     fun inspectUpdate(uri:Uri){work{
         val updates=LocalApkUpdates(app);val selected=updates.inspect(uri)
-        ui{confirmUpdate(updates,selected,false)}
+        ui{confirmLocalUpdate(updates,selected)}
     }}
-    private fun confirmUpdate(updates:LocalApkUpdates,selected:UpdateCandidate,downloaded:Boolean){
+    private fun confirmLocalUpdate(updates:LocalApkUpdates,selected:UpdateCandidate){
         if(act.isFinishing||act.isDestroyed){work{updates.discard(selected)};return}
-        val msg="同包名、同签名、版本递增：${selected.versionName}（${selected.versionCode}）。"+(if(downloaded)"已验证官方资产 SHA-256 与完整大小。" else "已检查本地 APK。")+"最终由 Android 系统确认安装。"
+        val msg="同包名、同签名、版本递增：${selected.versionName}（${selected.versionCode}）。已检查本地 APK。最终由 Android 系统确认安装。"
         val dialog=updateDialogBuilder().setTitle("核对更新包").setMessage(msg)
             .setNegativeButton("取消"){_,_->work{updates.discard(selected)}}.setOnCancelListener{work{updates.discard(selected)}}
             .setPositiveButton("交给系统安装器",null).show()
