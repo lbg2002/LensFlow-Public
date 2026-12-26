@@ -1,6 +1,8 @@
 package dev.lensflow.app
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import dev.lensflow.ace.AceCover
 import android.media.MediaDataSource
 import android.media.MediaMetadataRetriever
 import dev.lensflow.ace.AceWirelessReadPort
@@ -31,17 +33,47 @@ internal class AceVideoSource(
         data.copyInto(buffer,offset)
         return n
     }
+    private fun jpeg(frame:Bitmap):ByteArray? {
+        try {
+            val out=ByteArrayOutputStream()
+            return if(frame.compress(Bitmap.CompressFormat.JPEG,80,out))out.toByteArray() else null
+        }finally{frame.recycle()}
+    }
+    private fun embedded(start:Long,count:Int):ByteArray? {
+        val bytes=ByteArray(count)
+        var offset=0
+        while(offset<count){
+            val n=readAt(start+offset,bytes,offset,count-offset)
+            if(n<=0)return null
+            offset+=n
+        }
+        for(range in AceCover.candidates(bytes)){
+            val size=range.last-range.first+1
+            val opt=BitmapFactory.Options().apply{inJustDecodeBounds=true}
+            BitmapFactory.decodeByteArray(bytes,range.first,size,opt)
+            if(opt.outWidth !in 64..8192 || opt.outHeight !in 36..8192)continue
+            opt.inJustDecodeBounds=false
+            while(maxOf(opt.outWidth,opt.outHeight)/opt.inSampleSize.coerceAtLeast(1)>640)
+                opt.inSampleSize=opt.inSampleSize.coerceAtLeast(1)*2
+            val image=BitmapFactory.decodeByteArray(bytes,range.first,size,opt)?:continue
+            return jpeg(image)
+        }
+        return null
+    }
     fun cover():ByteArray? {
-        remaining=8L shl 20
-        deadline=System.nanoTime()+10_000_000_000L
+        remaining=16L shl 20
+        deadline=System.nanoTime()+16_000_000_000L
+        val tail=minOf(length,512L*1024).toInt()
+        runCatching{embedded(length-tail,tail)}.getOrNull()?.let{return it}
+        if(length>tail)runCatching{embedded(0,tail)}.getOrNull()?.let{return it}
+        if(closed||!active())return null
         val extractor=MediaMetadataRetriever()
         try {
             extractor.setDataSource(this)
-            val frame=extractor.getScaledFrameAtTime(0L,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,480,480)?:return null
-            try{
-                val out=ByteArrayOutputStream()
-                return if(frame.compress(Bitmap.CompressFormat.JPEG,78,out))out.toByteArray() else null
-            }finally{frame.recycle()}
+            val frame=extractor.getScaledFrameAtTime(-1L,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,480,480)
+                ?:extractor.getScaledFrameAtTime(0L,MediaMetadataRetriever.OPTION_NEXT_SYNC,480,480)
+                ?:return null
+            return jpeg(frame)
         }finally{extractor.release()}
     }
 }

@@ -223,10 +223,10 @@ private class OfficialAceSession(private val cm:ConnectivityManager,private val 
     }
     private data class Window(val path:String,val start:Long,val bytes:ByteArray)
     @Volatile private var window:Window?=null
-    @Synchronized override fun videoChunk(relativePath:String,position:Long,count:Int):ByteArray {
+    @Synchronized override fun mediaChunk(relativePath:String,position:Long,count:Int):ByteArray {
         val before=checked[relativePath]?:throw IOException("Missing metadata")
         val size=before.first
-        require(relativePath.substringAfterLast('.').lowercase() in setOf("mp4","mov"))
+        require(relativePath.substringAfterLast('.').lowercase() in setOf("mp4","mov","jpg","jpeg"))
         require(position in 0 until size && count in 1..131072 && count<=size-position)
         if(dead.get()||closed.get())throw InterruptedIOException()
         window?.let{ w->
@@ -239,10 +239,20 @@ private class OfficialAceSession(private val cm:ConnectivityManager,private val 
         if(!currentHttp.compareAndSet(null,c)){c.disconnect();throw IOException("Transfer busy")}
         try {
             AceHttp.requireBinary(c.contentType,c.contentEncoding)
-            if(!AceHttp.validSlice(c.responseCode,c.getHeaderField("Content-Range"),c.contentLengthLong,position,end,size) ||
+            val status=c.responseCode
+            val range=c.getHeaderField("Content-Range")
+            val skip=if(status==200 && range==null && position<=2L*1024*1024)position else 0L
+            if(!AceHttp.validSlice(status,range,c.contentLengthLong,position-skip,end,size) ||
                 !AceHttp.compatible(size,before.second,size,c.lastModified))throw IOException("Invalid range")
             val bytes=ByteArray((end-position+1).toInt())
-            DataInputStream(c.inputStream).readFully(bytes)
+            val data=DataInputStream(c.inputStream)
+            var left=skip
+            while(left>0){
+                val n=data.skip(left)
+                if(n<=0)throw EOFException()
+                left-=n
+            }
+            data.readFully(bytes)
             if(dead.get()||closed.get()||currentHttp.get()!==c)throw InterruptedIOException()
             window=Window(relativePath,position,bytes)
             return bytes.copyOf(count)
@@ -259,6 +269,7 @@ private class OfficialAceSession(private val cm:ConnectivityManager,private val 
         }finally{currentHttp.compareAndSet(c,null);c.disconnect()}
     }
     override fun openOriginal(relativePath:String):InputStream{
+        window=null
         val generation=ioEpoch.get()
         val c=connection(relativePath)
         if(!currentHttp.compareAndSet(null,c)){c.disconnect();throw IOException("Transfer busy")}
@@ -268,10 +279,10 @@ private class OfficialAceSession(private val cm:ConnectivityManager,private val 
             AceHttp.requireBinary(c.contentType,c.contentEncoding)
             val before=checked[relativePath]?:throw IOException("Original not verified")
             val expected=before.first
-            val size=AceHttp.size(status,c.contentLengthLong,c.getHeaderField("Content-Range"))
-            if(status!=200 || c.getHeaderField("Content-Range")!=null ||
-                !AceHttp.compatible(expected,before.second,size?:if(c.contentLengthLong<0)expected else 0L,c.lastModified))
-                throw IOException("Original headers changed")
+            if(!AceHttp.complete(status,c.getHeaderField("Content-Range"),c.contentLengthLong,expected))
+                throw java.net.ProtocolException("Incomplete response")
+            if(!AceHttp.compatible(expected,before.second,expected,c.lastModified))
+                throw dev.lensflow.core.SourceChangedException("Original changed")
             val input=PushbackInputStream(c.inputStream,12)
             val prefix=ByteArray(12)
             DataInputStream(input).readFully(prefix)
@@ -290,6 +301,7 @@ private class OfficialAceSession(private val cm:ConnectivityManager,private val 
                     if(n>0){readBytes+=n;if(expected>=0 && readBytes>expected)throw IOException("Source changed")}
                     return n
                 }
+                override fun read(b:ByteArray)=read(b,0,b.size)
                 override fun read():Int {val x=super.read();account(if(x<0)-1 else 1);return x}
                 override fun read(b:ByteArray,off:Int,len:Int)=account(super.read(b,off,len))
                 override fun close(){try{super.close()}finally{currentHttp.compareAndSet(c,null);c.disconnect()}}

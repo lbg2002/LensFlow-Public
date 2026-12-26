@@ -857,7 +857,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
                         if(usbSource==null&&wifi==null&&ace==null&&radio==null) outcome=dev.lensflow.core.VisiblePreviewScheduler.Outcome.UNSUPPORTED
                         else {
                             val data=if(radio!=null && a.kind==Kind.OTHER){
-                                outcome=dev.lensflow.core.VisiblePreviewScheduler.Outcome.UNSUPPORTED
+                                outcome=dev.lensflow.core.VisiblePreviewScheduler.Outcome.RETRYABLE
                                 failure="封面不可用，可尝试播放原片"
                                 AceVideoSource(radio,a.ref){foreground&&valid(g)&&previewSchedule.isCurrent(request)}.use{it.cover()}
                             }else usbSource?.thumbnail(a.ref)?:wifi?.thumbnail(a.ref)?:ace?.thumbnail(a.ref)?:radio?.thumbnail(a.ref)
@@ -1012,10 +1012,19 @@ internal class LensController(private val act:MainActivity,private val pick:()->
             override fun abandon(){f.delete()}
         }
         val quota=minOf(512L*1024*1024,(directory.usableSpace/3-16L*1024*1024).coerceAtLeast(0))
-        val tr=dev.lensflow.core.TransferEngine.copy(a,src,stage,quota,abort,progress)
+        var tr=dev.lensflow.core.TransferEngine.copy(a,src,stage,quota,abort,progress)
+        if(src is AceWirelessReadPort && a.kind==Kind.JPEG && !abort() &&
+            tr==dev.lensflow.core.TransferResult.Failed(dev.lensflow.core.TransferFailure.IO) &&
+            src.readStage in setOf("读取原件数据","原件数据不完整","相机响应超时")){
+            tr=dev.lensflow.core.TransferEngine.copy(a,src.rangedPhotoSource(),stage,quota,abort,progress)
+        }
         if(tr is dev.lensflow.core.TransferResult.Failed && src is AceWirelessReadPort){
             error(when(tr.reason){
-                dev.lensflow.core.TransferFailure.IO -> "${src.readStage}失败，请检查相机 Wi-Fi 后重试"
+                dev.lensflow.core.TransferFailure.IO -> when(val step=src.readStage){
+                    "读取原件数据"->"原件传输中断，请重试"
+                    "相机响应超时","相机热点不可达","系统限制相机网络","原件数据不完整"->step
+                    else->"${step}失败，请重试"
+                }
                 dev.lensflow.core.TransferFailure.SOURCE_CHANGED -> "相机文件发生变化，请刷新相册"
                 dev.lensflow.core.TransferFailure.LIMIT -> "临时空间不足，请直接保存原件"
                 dev.lensflow.core.TransferFailure.CANCELLED -> "已取消读取"

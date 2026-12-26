@@ -86,7 +86,7 @@ internal class AceRadioClient(
         val files = page.getStringArray("files") ?: throw IOException("Incomplete catalog")
         return WirelessListing(files.map { WirelessObject(it) },page.getInt("total",-1))
     }
-    override fun videoChunk(relativePath:String,position:Long,count:Int)=call{it.videoChunk(relativePath,position,count)}
+    override fun mediaChunk(relativePath:String,position:Long,count:Int)=call{it.mediaChunk(relativePath,position,count)}
     override fun thumbnail(relativePath:String):ByteArray? {
         val b=call{it.thumbnail(relativePath)}?:return null
         if(b.size<2)when(b.firstOrNull()?.toInt()){
@@ -111,11 +111,29 @@ internal class AceRadioClient(
         return WirelessObject(relativePath,data[0],data[1].takeIf { it > 0 })
     }
     override fun openOriginal(relativePath:String):InputStream {
-        val (input,output) = ParcelFileDescriptor.createReliablePipe()
-        try {
-            output.use { fd -> call { it.stream(relativePath,fd) } }
-            return ParcelFileDescriptor.AutoCloseInputStream(input)
-        } catch (e:Exception) { input.close(); throw e }
+        val fd=call{it.stream(relativePath)}?:throw IOException("Stream unavailable")
+        return object:java.io.FilterInputStream(ParcelFileDescriptor.AutoCloseInputStream(fd)){
+            override fun read(b:ByteArray)=read(b,0,b.size)
+            override fun read(b:ByteArray,off:Int,len:Int):Int {
+                val count=try{super.read(b,off,len)}catch(e:IOException){checkResult();throw e}
+                if(count<0)checkResult()
+                return count
+            }
+            override fun read():Int {
+                val b=ByteArray(1)
+                return if(read(b)<0)-1 else b[0].toInt() and 255
+            }
+            private fun checkResult(){
+                when(call{it.streamResult()}){
+                    1->return
+                    2->throw java.net.SocketTimeoutException()
+                    3->throw java.io.EOFException()
+                    4->throw dev.lensflow.core.SourceChangedException("Original changed")
+                    5->throw java.net.ConnectException()
+                    else->throw IOException("Stream interrupted")
+                }
+            }
+        }
     }
     override fun cancelRead() { runCatching { radio?.cancel() } }
     override fun close() {

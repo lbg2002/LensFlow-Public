@@ -22,7 +22,7 @@ interface AuthorizedAceWifi : Closeable {
     /** Null only for positively absent; throw on network/authorization error. */
     fun lookup(relativePath:String):WirelessObject?
     /** No HTTP redirect/fallback, no re-encoding, no LRV fallback, no full buffering. */
-    fun videoChunk(relativePath:String,position:Long,count:Int):ByteArray?=null
+    fun mediaChunk(relativePath:String,position:Long,count:Int):ByteArray?=null
     fun thumbnail(relativePath:String):ByteArray?=null
     fun openOriginal(relativePath:String):InputStream
     /** Must unblock any current blocking vendor download, including a still-opening stream. */
@@ -92,7 +92,7 @@ class AceWirelessReadPort(private val link:AuthorizedAceWifi):VerifiedOriginalSo
         val size=e.observed.get()?.bytes?:throw IOException("Unknown size")
         require(e.asset.kind==Kind.OTHER && position in 0 until size && count in 1..131072 && count<=size-position)
         if(closed.get()||invalid.get()||transfer.get()!=null)throw InterruptedIOException()
-        return link.videoChunk(e.meta.relativePath,position,count)?.takeIf{it.size==count}?:throw IOException("Incomplete video")
+        return link.mediaChunk(e.meta.relativePath,position,count)?.takeIf{it.size==count}?:throw IOException("Incomplete video")
     }
     @Synchronized fun thumbnail(ref:Ref):ByteArray?{
         val e=entry(ref)?:return null
@@ -109,7 +109,12 @@ class AceWirelessReadPort(private val link:AuthorizedAceWifi):VerifiedOriginalSo
         val e=entry(ref)?:throw SourceChangedException("Not a selected original")
         return copyVerifiedOriginal(e.asset,out)
     }
-    @Synchronized override fun copyVerifiedOriginal(selected:Asset,out:OutputStream):ReadReceipt {
+    override fun copyVerifiedOriginal(selected:Asset,out:OutputStream)=copyChecked(selected,out,false)
+    // A second TransferEngine pass gets a fresh stage, hash and length verification.
+    fun rangedPhotoSource():VerifiedOriginalSource=object:VerifiedOriginalSource by this {
+        override fun copyVerifiedOriginal(selected:Asset,out:OutputStream)=copyChecked(selected,out,true)
+    }
+    @Synchronized private fun copyChecked(selected:Asset,out:OutputStream,ranged:Boolean):ReadReceipt {
         val token=AtomicBoolean()
         if(!transfer.compareAndSet(null,token))throw IOException("Another transfer is active")
         try {
@@ -120,7 +125,23 @@ class AceWirelessReadPort(private val link:AuthorizedAceWifi):VerifiedOriginalSo
             fun openCheck(){if(invalid.get()||closed.get()||token.get()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Transfer cancelled")}
             openCheck()
             readStage="读取原件数据"
-            val n=link.openOriginal(e.meta.relativePath).use { input ->
+            val n=if(ranged){
+                require(selected.kind==Kind.JPEG && expected in 3L..(128L shl 20))
+                readStage="分段读取原图"
+                var offset=0L
+                while(offset<expected){
+                    openCheck()
+                    val count=minOf(131072L,expected-offset).toInt()
+                    val bytes=link.mediaChunk(e.meta.relativePath,offset,count)?.takeIf{it.size==count}
+                        ?:throw EOFException("Incomplete range")
+                    if(offset==0L && (bytes[0]!=(-1).toByte() || bytes[1]!=0xd8.toByte() || bytes[2]!=(-1).toByte()))
+                        throw SourceChangedException("Incorrect media signature")
+                    openCheck()
+                    out.write(bytes)
+                    offset+=count
+                }
+                offset
+            }else link.openOriginal(e.meta.relativePath).use { input ->
                 reading.set(input);try{copyBounded(input,out,expected,::openCheck)}finally{reading.compareAndSet(input,null)}
             }
             openCheck()
@@ -131,9 +152,10 @@ class AceWirelessReadPort(private val link:AuthorizedAceWifi):VerifiedOriginalSo
             return ReadReceipt(n,true)
         } catch(e:IOException){
             readStage=when(e){
-                is java.net.SocketTimeoutException->"等待相机响应超时，读取"
-                is java.net.ConnectException->"相机热点不可达，读取"
-                is java.net.UnknownServiceException->"系统限制相机网络，读取"
+                is EOFException->"原件数据不完整"
+                is java.net.SocketTimeoutException->"相机响应超时"
+                is java.net.ConnectException->"相机热点不可达"
+                is java.net.UnknownServiceException->"系统限制相机网络"
                 else->readStage
             }
             throw e

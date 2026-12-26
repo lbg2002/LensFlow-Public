@@ -3,6 +3,24 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.io.IOException
 class AceHttpTest {
+    @Test fun completeObjectRequiresAllBytes(){
+        assertTrue(AceHttp.complete(206,"bytes 0-99/100",100,100))
+        assertTrue(AceHttp.complete(200,"bytes 0-99/100",100,100))
+        assertTrue(AceHttp.complete(200,null,-1,100))
+        assertFalse(AceHttp.complete(206,"bytes 0-98/100",99,100))
+        assertFalse(AceHttp.complete(200,"bytes 1-99/100",99,100))
+        assertFalse(AceHttp.complete(200,null,99,100))
+        assertTrue(AceHttp.validSlice(206,"bytes 20-99/100",80,20,30,100))
+        assertFalse(AceHttp.validSlice(206,"bytes 20-99/100",79,20,30,100))
+    }
+    @Test fun embeddedCoverNeedsBothMarkers(){
+        val data=ByteArray(512)
+        data[9]=-1;data[10]=0xd8.toByte();data[11]=-1
+        assertTrue(AceCover.candidates(data).none())
+        data[388]=-1;data[389]=0xd9.toByte()
+        assertEquals(9..389,AceCover.candidates(data).single())
+        assertTrue(AceCover.candidates(data.copyOfRange(10,400)).none())
+    }
     @Test fun verifiesVideoOffsetsAndBounds(){
         assertTrue(AceHttp.validSlice(206,"bytes 100-199/500",100,100,199,500))
         assertTrue(AceHttp.validSlice(206,"bytes 400-499/500",-1,400,499,500))

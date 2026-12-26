@@ -81,9 +81,9 @@ internal class AceRadioService : Service() {
                 putInt("total",page.total)
             }
         }.getOrNull()
-        override fun videoChunk(path:String,position:Long,count:Int):ByteArray? = runCatching {
+        override fun mediaChunk(path:String,position:Long,count:Int):ByteArray? = runCatching {
             require(count in 1..131072)
-            active().videoChunk(path,position,count)?.takeIf{it.size==count}
+            active().mediaChunk(path,position,count)?.takeIf{it.size==count}
         }.getOrNull()
         override fun thumbnail(path:String):ByteArray? = try{
             active().thumbnail(path)?.takeIf{it.size in 1..98304}
@@ -101,24 +101,36 @@ internal class AceRadioService : Service() {
                 else -> -5L
             })
         }
-        // Bytes use a reliable, back-pressured pipe. Binder only carries the handle.
-        override fun stream(path:String, sink:ParcelFileDescriptor) {
-            if (closed.get() || !writer.compareAndSet(null,sink)) {
-                runCatching { sink.closeWithError("Unavailable") }
-                return
+        // The service owns the sole writer. AIDL transfers the reader as a return value.
+        @Volatile private var result=0
+        override fun streamResult()=result
+        override fun stream(path:String):ParcelFileDescriptor? {
+            val (source,sink)=ParcelFileDescriptor.createReliablePipe()
+            if(closed.get() || !writer.compareAndSet(null,sink)){
+                source.close();sink.close()
+                return null
             }
+            result=0
             Thread({
+                val output=ParcelFileDescriptor.AutoCloseOutputStream(sink)
                 try {
-                    val output = ParcelFileDescriptor.AutoCloseOutputStream(sink)
-                    active().openOriginal(path).use { it.copyTo(output, 128 * 1024) }
-                    output.close()
-                } catch (e:Exception) {
-                    runCatching { sink.closeWithError("Camera stream failed") }
+                    active().openOriginal(path).use { it.copyTo(output,128*1024) }
+                    result=1
+                } catch(e:Exception){
+                    result=when(e){
+                        is java.net.SocketTimeoutException->2
+                        is java.io.EOFException,is java.net.ProtocolException->3
+                        is dev.lensflow.core.SourceChangedException->4
+                        is java.net.ConnectException->5
+                        else->6
+                    }
                 } finally {
                     writer.compareAndSet(sink,null)
-                    runCatching { sink.close() }
+                    if(result!=1)runCatching{sink.closeWithError("Incomplete original")}
+                    runCatching{output.close()}
                 }
             },"LensFlow-ace-pipe").start()
+            return source
         }
         override fun cancel() {
             writer.get()?.let { runCatching { it.closeWithError("Cancelled") } }

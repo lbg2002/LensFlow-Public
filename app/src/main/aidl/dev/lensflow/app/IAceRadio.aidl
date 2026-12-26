@@ -7,9 +7,10 @@ interface IAceRadio {
     oneway void selectCamera(int index);
     boolean current();
     Bundle page(int offset, int limit);
-    byte[] videoChunk(String path, long position, int count);
+    byte[] mediaChunk(String path, long position, int count);
     byte[] thumbnail(String path);
     long[] metadata(String path);
-    oneway void stream(String path, in ParcelFileDescriptor sink);
+    ParcelFileDescriptor stream(String path);
+    int streamResult();
     oneway void cancel();
 }

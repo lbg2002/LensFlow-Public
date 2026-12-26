@@ -8,7 +8,7 @@ class AceWirelessReadPortTest {
         var on=true;var opened="";var canceled=false;var listed=0;var lookups=0
         var overrideLookup:WirelessObject?=null
         var changeAfterOpen:WirelessObject?=null
-        val bytes=byteArrayOf(0,1,2,3)
+        var bytes=byteArrayOf(0,1,2,3)
         var loss:(()->Unit)?=null
         override fun setOnLost(listener:(()->Unit)?){loss=listener}
         override fun requireCurrentSession(){if(!on)throw IOException("disconnected")}
@@ -16,7 +16,7 @@ class AceWirelessReadPortTest {
         override fun lookup(relativePath:String)=(overrideLookup?:rows.firstOrNull{it.relativePath==relativePath}).also{lookups++}
         var preview:ByteArray?=null
         var previewCalls=0
-        override fun videoChunk(relativePath:String,position:Long,count:Int)=bytes.copyOfRange(position.toInt(),position.toInt()+count)
+        override fun mediaChunk(relativePath:String,position:Long,count:Int)=bytes.copyOfRange(position.toInt(),position.toInt()+count)
         override fun thumbnail(relativePath:String):ByteArray?{previewCalls++;return preview}
         override fun openOriginal(relativePath:String)=bytes.inputStream().also{opened=relativePath;changeAfterOpen?.let{overrideLookup=it}}
         override fun cancelRead(){canceled=true}
@@ -69,6 +69,21 @@ class AceWirelessReadPortTest {
         val result=dev.lensflow.core.TransferEngine.copy(a,p,stage,100)
         assertTrue(result is dev.lensflow.core.TransferResult.Saved)
         assertEquals(2,f.lookups);assertEquals(4,stage.buffer.size());assertTrue(stage.published)
+    }
+    @Test fun fallbackStartsFromZeroAndRechecksOriginal(){
+        val bytes=ByteArray(275123){it.toByte()}
+        bytes[0]=-1;bytes[1]=0xd8.toByte();bytes[2]=-1
+        val f=Fake(mutableListOf(obj.copy(relativePath="/DCIM/A.JPG",bytes=bytes.size.toLong())))
+        f.bytes=bytes
+        val port=AceWirelessReadPort(f);val photo=port.nextPage().items.single()
+        val stage=MemoryStage()
+        assertTrue(dev.lensflow.core.TransferEngine.copy(photo,port.rangedPhotoSource(),stage,500000) is dev.lensflow.core.TransferResult.Saved)
+        assertArrayEquals(bytes,stage.buffer.toByteArray())
+        assertEquals(2,f.lookups)
+        bytes[0]=0
+        val bad=MemoryStage()
+        assertTrue(dev.lensflow.core.TransferEngine.copy(photo,port.rangedPhotoSource(),bad,500000) is dev.lensflow.core.TransferResult.Failed)
+        assertFalse(bad.published)
     }
     @Test fun changedMetadataAfterOpenIsNotPublished(){
         val f=Fake(mutableListOf(obj));f.changeAfterOpen=obj.copy(lastModifiedMs=18)
