@@ -57,8 +57,8 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     private var usbGrant:Closeable?=null
     private var usbKey:String?=null
     private val visibleOnly=ConcurrentHashMap.newKeySet<String>()
-    fun resumeForeground(){if(!foreground)autoAce.resume();foreground=true;watchAce();if(!stop.get()){if(reader!=null)visiblePreviews(visiblePreviewIds);pumpLocalChecks()}}
-    fun pauseForeground(){foreground=false;stopAceWatch();burstEpoch.incrementAndGet();if(state.burstLoading)state=state.copy(burstLoading=false,burstMessage="已停止候选读取，请重新请求");stopPreviewRequests(true);localTrashFence.invalidate();downloadCancel?.set(true);if(visibleOnly.isNotEmpty()){val a=aceSession;if(a!=null)Thread({a.cancelRead()},"LensFlow-pause-copy").start()};if(state.playback!=null)state=state.copy(playback=null);if(wifiResource.get()!=null||wifiForegroundAttempt||aceRadio!=null||aceLinking)reset();visibleOnly.forEach{id->cancellation[id]?.let{token->if(transferOwner.cancel(id,token))queuedCancelled(id)}}}
+    fun resumeForeground(){if(!foreground)autoAce.resume();foreground=true;ReleaseDownload.observer=updateObserver;renderDownload();watchAce();if(!stop.get()){if(reader!=null)visiblePreviews(visiblePreviewIds);pumpLocalChecks()}}
+    fun pauseForeground(){foreground=false;stopAceWatch();burstEpoch.incrementAndGet();if(state.burstLoading)state=state.copy(burstLoading=false,burstMessage="已停止候选读取，请重新请求");stopPreviewRequests(true);localTrashFence.invalidate();if(visibleOnly.isNotEmpty()){val a=aceSession;if(a!=null)Thread({a.cancelRead()},"LensFlow-pause-copy").start()};if(state.playback!=null)state=state.copy(playback=null);if(wifiResource.get()!=null||wifiForegroundAttempt||aceRadio!=null||aceLinking)reset();visibleOnly.forEach{id->cancellation[id]?.let{token->if(transferOwner.cancel(id,token))queuedCancelled(id)}}}
     private var wifiForegroundAttempt=false
     private val wifiResource=java.util.concurrent.atomic.AtomicReference<Closeable?>(null)
     private var wifiSession:WifiAlbum?=null
@@ -1259,10 +1259,9 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         return AlertDialog.Builder(act,if(dark)R.style.LensUpdateDialogDark else R.style.LensUpdateDialogLight)
     }
     private var checkingRelease=false
-    private var downloadCancel:AtomicBoolean?=null
     private var pendingRelease:ReleaseAsset?=null
     private fun checkRelease(){
-        if(act.isDestroyed||act.isFinishing||checkingRelease||downloadCancel!=null||pendingRelease!=null)return
+        if(act.isDestroyed||act.isFinishing||checkingRelease||ReleaseDownload.task!=null||pendingRelease!=null)return
         val edition=ReleaseAssetRules.edition(BuildConfig.PRIVATE_CAMERA_EDITION,app.packageName)
         val dialog=updateDialogBuilder().setTitle("软件更新")
             .setMessage("正在检查更新…").setNegativeButton("取消",null).show()
@@ -1309,33 +1308,46 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     }
     private fun downloadUpdate(asset:ReleaseAsset){
         val edition=ReleaseAssetRules.edition(BuildConfig.PRIVATE_CAMERA_EDITION,app.packageName)
-        if(!ReleaseAssetRules.validFor(asset,edition)||downloadCancel!=null||act.isFinishing||act.isDestroyed)return
-        val cancelled=AtomicBoolean(false);downloadCancel=cancelled
-        val dialog=updateDialogBuilder().setTitle("下载${if(edition==ReleaseEdition.FULL)"完整版" else "公版"}更新 ${asset.tag}")
-            .setMessage("正在等待下载…").setNegativeButton("取消"){_,_->cancelled.set(true)}
-            .setOnCancelListener{cancelled.set(true)}.show()
-        val updates=LocalApkUpdates(app)
-        work{
-            val result=runCatching{updates.inspectDownload(asset,{cancelled.get()||stop.get()}){n->ui{
-                if(dialog.isShowing)dialog.setMessage("%.2f / %.2f MB（%d%%）".format(java.util.Locale.ROOT,n/1_000_000.0,asset.bytes/1_000_000.0,(100*n/asset.bytes).toInt()))
-            }}}
-            val candidate=result.getOrNull()
-            val installer=result.mapCatching{
-                if(cancelled.get()||stop.get())throw CancellationException()
-                updates.prepareInstall(it)
+        if(!ReleaseAssetRules.validFor(asset,edition)||ReleaseDownload.task!=null||act.isFinishing||act.isDestroyed)return
+        ReleaseDownload.start(asset,LocalApkUpdates(app))
+    }
+    private var progressDialog:AlertDialog?=null
+    private val updateObserver:()->Unit={renderDownload()}
+    fun pauseUpdates(){
+        if(ReleaseDownload.observer===updateObserver)ReleaseDownload.observer=null
+        progressDialog?.dismiss()
+        progressDialog=null
+    }
+    private fun renderDownload(){
+        val t=ReleaseDownload.task?:return
+        if(act.isFinishing||act.isDestroyed||stop.get())return
+        if(t.error!=null||t.cancelled.get()){
+            progressDialog?.dismiss()
+            progressDialog=null
+            if(t.candidate!=null||t.error!=null){
+                ReleaseDownload.discard(t)
+                say(if(t.cancelled.get())"已取消下载" else t.error?:"更新未完成")
             }
-            if(candidate!=null&&installer.isFailure)updates.discard(candidate)
-            ui{
-                downloadCancel=null
-                dialog.dismiss()
-                val intent=installer.getOrNull()
-                if(candidate!=null&&intent!=null){
-                    if(cancelled.get()||!foreground||act.isFinishing||act.isDestroyed)work{updates.discard(candidate)}
-                    else runCatching{act.startActivity(intent)}.onFailure{
-                        work{updates.discard(candidate)}
-                        say("系统未能打开安装界面")
-                    }
-                }else say(if(cancelled.get())"已取消下载" else installer.exceptionOrNull()?.message?.take(160)?:"更新未完成")
+            return
+        }
+        val asset=t.asset
+        val dialog=progressDialog?:updateDialogBuilder().setTitle("下载${if(asset.edition==ReleaseEdition.FULL)"完整版" else "公版"}更新 ${asset.tag}")
+            .setMessage("正在等待下载…").setNegativeButton("取消"){_,_->t.cancelled.set(true)}
+            .setOnCancelListener{t.cancelled.set(true)}.show().also{progressDialog=it}
+        if(t.candidate==null){
+            dialog.setMessage("%.2f / %.2f MB（%d%%）".format(java.util.Locale.ROOT,t.bytes/1_000_000.0,asset.bytes/1_000_000.0,(100*t.bytes/asset.bytes).toInt()))
+            return
+        }
+        dialog.setMessage("正在核验安装包…")
+        ReleaseDownload.prepare(t){intent->
+            dialog.dismiss()
+            progressDialog=null
+            runCatching{
+                check(!act.isFinishing&&!act.isDestroyed)
+                act.startActivity(intent)
+            }.onFailure{
+                ReleaseDownload.discard(t)
+                say("系统未能打开安装界面")
             }
         }
     }
@@ -1370,6 +1382,65 @@ internal class LensController(private val act:MainActivity,private val pick:()->
             }
         }
     }
-    fun close(){foreground=false;stopAceWatch();stopPreviewRequests(false);aceConsentDialog?.dismiss();aceConsentDialog=null;downloadCancel?.set(true);stopAce();stopWifi();localTrashFence.invalidate();stop.set(true);sessions.invalidate();cancelOwnedTransfers();usbGrant?.close();val s=usb;usb=null
+    fun close(){pauseUpdates();foreground=false;stopAceWatch();stopPreviewRequests(false);aceConsentDialog?.dismiss();aceConsentDialog=null;stopAce();stopWifi();localTrashFence.invalidate();stop.set(true);sessions.invalidate();cancelOwnedTransfers();usbGrant?.close();val s=usb;usb=null
         thumbs.shutdownNow();io.shutdownNow();libraryIo.shutdownNow();libraryChecksIo.shutdownNow();Thread({runCatching{s?.close()};runCatching{db.close()}},"LensFlow-close").start()}
+}
+
+// One process-wide download. Only a resumed screen observes it. State changes run on
+// the main thread except for the cancellation flag and the worker's local variables.
+private object ReleaseDownload {
+    private val main=Handler(Looper.getMainLooper())
+    private val worker=Executors.newSingleThreadExecutor()
+    class Task(val asset:ReleaseAsset,val updates:LocalApkUpdates){
+        val cancelled=AtomicBoolean()
+        var bytes=0L
+        var candidate:UpdateCandidate?=null
+        var preparing=false
+        var error:String?=null
+    }
+    var task:Task?=null
+        private set
+    var observer:(()->Unit)?=null
+
+    fun start(asset:ReleaseAsset,updates:LocalApkUpdates){
+        if(task!=null)return
+        val t=Task(asset,updates)
+        task=t
+        worker.execute{
+            val result=runCatching{updates.inspectDownload(asset,t.cancelled::get){n->
+                main.post{if(task===t){t.bytes=n;observer?.invoke()}}
+            }}
+            main.post{
+                t.candidate=result.getOrNull()
+                if(result.isFailure)t.error=result.exceptionOrNull()?.message?.take(160)?:"更新未完成"
+                observer?.invoke()
+            }
+        }
+        observer?.invoke()
+    }
+
+    fun prepare(t:Task,launch:(Intent)->Unit){
+        val candidate=t.candidate?:return
+        if(t.preparing)return
+        t.preparing=true
+        val screen=observer
+        worker.execute{
+            val result=runCatching{t.updates.prepareInstall(candidate)}
+            main.post{
+                t.preparing=false
+                if(task!==t)return@post
+                val intent=result.getOrNull()
+                if(intent==null)t.error=result.exceptionOrNull()?.message?.take(160)?:"更新未完成"
+                if(intent!=null && !t.cancelled.get() && screen!=null && screen===observer){
+                    task=null
+                    launch(intent)
+                }else observer?.invoke()
+            }
+        }
+    }
+
+    fun discard(t:Task){
+        if(task===t)task=null
+        t.candidate?.let{worker.execute{t.updates.discard(it)}}
+    }
 }

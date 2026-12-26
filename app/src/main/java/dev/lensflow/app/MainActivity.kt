@@ -39,7 +39,7 @@ class MainActivity:ComponentActivity(){
         ctl.start()
     }
     override fun onResume(){super.onResume();if(::ctl.isInitialized){ctl.resumeForeground();permission.resume();ctl.reloadLocal();ctl.firstAcePrivacy()}}
-    override fun onPause(){permission.pause();if(::ctl.isInitialized)ctl.cancelPendingShare();super.onPause()}
+    override fun onPause(){permission.pause();if(::ctl.isInitialized){ctl.pauseUpdates();ctl.cancelPendingShare()};super.onPause()}
     override fun onStop(){if(::ctl.isInitialized)ctl.pauseForeground();super.onStop()}
     override fun onDestroy(){permission.clear();if(::ctl.isInitialized)ctl.close();super.onDestroy()}
 }
