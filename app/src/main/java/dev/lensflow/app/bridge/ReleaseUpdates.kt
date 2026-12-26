@@ -6,7 +6,7 @@ import java.net.URL
 import javax.net.ssl.HttpsURLConnection
 import org.json.JSONObject
 
-internal data class ReleaseStatus(val text:String,val asset:ReleaseAsset?=null)
+internal data class ReleaseStatus(val text:String,val asset:ReleaseAsset?=null,val notes:String="")
 
 /** No account/token, polling, generic downloader, or automatic install. */
 internal object ReleaseUpdates {
@@ -76,7 +76,7 @@ internal object ReleaseUpdates {
                     ReleaseAssetRules.asset(tag,a.optString("name"),a.optString("browser_download_url"),a.optLong("size",-1),a.optString("digest"),edition)
                 }
                 val file=ReleaseAssetRules.select(candidates,edition)
-                ReleaseStatus(description+if(file!=null)" 已核实安装包发布元数据（需下载后验证摘要、包名、版本号及签名）。" else " 未找到唯一且具有 SHA-256 摘要的适用 APK，请浏览发布页。",file)
+                ReleaseStatus(description+if(file!=null)" 已核实安装包发布元数据（需下载后验证摘要、包名、版本号及签名）。" else " 未找到唯一且具有 SHA-256 摘要的适用 APK，请浏览发布页。",file,(obj.opt("body") as? String)?.trim().orEmpty())
             }finally{c.disconnect()}
         }catch(e:Exception){ReleaseStatus("无法核对官方发布记录：网络超时、响应异常或访问受限。请在浏览器核对。")}
     }
