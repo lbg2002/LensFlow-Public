@@ -1,0 +1,47 @@
+name: Publish verified LensFlow v0.5.2
+on:
+  push:
+    branches: [publish/full-0.5.2]
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'lbg2002/LensFlow-Public'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: lbg2002/LensFlow-Public
+      TARGET: d553840fb628f9b27b5a5189870a73ece6a99167
+    steps:
+      - name: Verify exact signed files
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$GH_REPO/commits/main --jq .sha)" = "$TARGET"
+          fetch_blob() { gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GH_REPO/git/blobs/$1"; }
+          for blob in cae6e73c4ea73db12a33c1ec283f07d531fac4f6 523842ff813f6a5d567dc95c86add45bb5e5adf9 a1c3bf44b88d94fc02c8a31da99cfe347129db03 4f230e16817b7a2f380f16495c0793c17be6a1d5 533cec8b9da017789874bce7c96804427be71c2d 2b84e9390473fc94891343bb2bf7ac87cf1c3db9 6e46a5a1a5b867668ec7b65aff86a1dfe2438000 c029c6623f709304ec0186a584b47eed2e36e90d ab5cd1e1105224e8bb634f9faea30763ebdc0547 b8327d027062df59518396bf2f5b78cdcb9b0509 4129360ee8eb03bae94bfbb128253072beef6042 5f6014c7b39f7a35e4a965c431fbc18d02153325 fb28a53a51eddc885298083f35473a79d7e5f77a 7e7e9a0af45c9ff43b6065fa7725427ac3967832 91545861ae0c9fbba4aef02ed8c2319701e234c1 64ec9ad9a13f3132f4f49acddf5deb57a6f23e90 9a9865a1a49d2ee75c9c08c83b403d1f50550bda 03b21cf194bf36df905cbbf54c53c93a1ec17679 865c89aa11eec6bc5b9b45991e5a5cdc78932d76 7404625e72b125ab82c50184f519f47971de5995; do
+            fetch_blob "$blob"
+          done > LensFlow-Full-0.5.2-ARM64.apk
+          fetch_blob 86307bd90dcad44bf3867c6be5bf53097d484e8c > LensFlow-Full-0.5.2-LICENSES.zip
+          fetch_blob fc85bd9639e7cf7f2eefb513ea4531d740350fc0 > LensFlow-Full-0.5.2-SHA256SUMS.txt
+          echo '4967164130d4a2e06ddc7344d0266f5ed8349e1858bd50dca1f981c0a4e1a56d  LensFlow-Full-0.5.2-SHA256SUMS.txt' | sha256sum -c -
+          sha256sum -c LensFlow-Full-0.5.2-SHA256SUMS.txt
+      - name: Publish Full ARM64
+        run: |
+          set -euo pipefail
+          cat > notes.md <<'NOTES'
+          - 相机页新增机型插画、连接动效和失败重试，精简无线授权步骤。
+          - Ace Pro 可选「记住并连接」。首次成功读取目录后记录一台相机。手机已连相机热点时，返回相机页可自动重连。
+          - 影石无线服务独立运行，修正授权回调时序，降低异常退出对主界面的影响。
+          
+          仅提供 Full ARM64 版，沿用原签名。可从设置 → 关于 → 检查正式更新升级。已通过 140 项单元测试和 39 项核心检查。Ace Pro、EOS R50 及 MagicOS 真机复验待完成。
+          NOTES
+          gh release create v0.5.2 --target "$TARGET" --latest --title "LensFlow v0.5.2 · 相机连接与自动重连" --notes-file notes.md LensFlow-Full-0.5.2-*
+      - name: Check in-app update metadata
+        run: |
+          set -euo pipefail
+          for n in {1..10}; do
+            if gh api repos/$GH_REPO/releases/latest | jq -e '.tag_name=="v0.5.2" and .draft==false and .prerelease==false and ([.assets[]|select(.name=="LensFlow-Full-0.5.2-ARM64.apk" and .size==8592599 and .digest=="sha256:c27f99f1bdcb4049d2c0b804cd88ac9f67d209849b71676f44f56d4f2cc86965" and .browser_download_url=="https://github.com/lbg2002/LensFlow-Public/releases/download/v0.5.2/LensFlow-Full-0.5.2-ARM64.apk")]|length)==1'; then exit 0; fi
+            sleep 5
+          done
+          exit 1
