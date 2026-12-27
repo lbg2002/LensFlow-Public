@@ -1,0 +1,48 @@
+name: Publish verified LensFlow v0.5.7
+on:
+  push:
+    branches: [publish/full-0.5.7]
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'lbg2002/LensFlow-Public'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: lbg2002/LensFlow-Public
+      TARGET: 7a41560956defa4ac6b7a82d56a9729e6e2d3ad6
+    steps:
+      - name: Verify exact signed files
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$GH_REPO/commits/main --jq .sha)" = "$TARGET"
+          fetch_blob() { gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GH_REPO/git/blobs/$1"; }
+          for blob in 665067c9af497a4aca8a5784eec4f60a4c47887f 3267b23bb83799965811eb96cf12e34d07ed9846 c0f77e96a8c5e0233e6d9ba6ecb0821ad74ec8d2 617173db5278ebe9a747f26ea6171ec435425dd2 2d49602feda2b12f9eedb0a327c7f722e3c2db88 ef50d0003bdde2aefccefbf007e42915d30444a4 4e287ab297fbdd777ab40caf715a0c7ded50e5f2 c93829de71e303490b53d3f0ea4ef87646f2fff0 b5191c3943ff636f44988103dd53341908f4378f 1293aca310f6554a1849387ddc50238719339194 e5477f95ab4af969d2eb0e4480d53c5e981d32f8 90f19235846078d1a1fa0ed041f700c79a5c9b67 3b87ef18b719ef59290a28e373084122148b760c 6b78d7b73576d7f6ec4f3adb529abff64572778d d8d36a2ad9ee2eca535ff2e98453044cf1cdf6e1 eca863478f49ee46fb61ca0f20f9e9bb9b918a72 2ac13b430cf04ee9cad60a7286ef2d5a15adfcd7 e4c7f247d89683ecedcb96be814c65e92451aefd b59580de623ce225aa89bfd9a20b202254c468a6 bf0122b4f264aa5a5d4aebd8f16ad80da9058a6a; do
+            fetch_blob "$blob"
+          done > LensFlow-Full-0.5.7-ARM64.apk
+          fetch_blob 12974af7e4717b8fa95a8607b6e684a088378baa > LensFlow-Full-0.5.7-LICENSES.zip
+          fetch_blob ac5348ac4fc89d7a8ea13af89e6138fa2e541e44 > LensFlow-Full-0.5.7-SHA256SUMS.txt
+          echo 'b1907487ee305cda91d3c8c9d773838e97cb31e394d641ed41890cecc00b9c89  LensFlow-Full-0.5.7-SHA256SUMS.txt' | sha256sum -c -
+          sha256sum -c LensFlow-Full-0.5.7-SHA256SUMS.txt
+      - name: Publish Full ARM64
+        run: |
+          set -euo pipefail
+          cat > notes.md <<'NOTES'
+          - Ace Pro 连接改用前台服务。切换应用或锁屏后，空闲连接最多保留 10 分钟，正在保存时不因空闲计时结束而主动断开。
+          - 高清 JPEG 优先通过影石官方 SDK 下载并校验。查看单张未保存的照片时，点保存即可查看进度和结果。
+          - 改进视频封面提取。播放前检测分段读取能力，不支持时可尝试临时缓存播放，缓存不会写入手机相册。
+          - 区分缓存空间不足、文件大小不一致、相机响应超时等错误。
+          
+          完整 ARM64 版，沿用原签名，无新增权限。系统省电策略和相机休眠仍可能影响连接。视频播放取决于手机解码能力，手动缓存上限为 2 GiB。Ace Pro 与荣耀手机真机复验尚未完成。
+          NOTES
+          gh release create v0.5.7 --target "$TARGET" --latest --title "LensFlow v0.5.7 · Ace Pro 后台连接、原图保存与视频缓存播放" --notes-file notes.md LensFlow-Full-0.5.7-*
+      - name: Check in-app update metadata
+        run: |
+          set -euo pipefail
+          for n in {1..10}; do
+            if gh api repos/$GH_REPO/releases/latest | jq -e '.tag_name=="v0.5.7" and .draft==false and .prerelease==false and ([.assets[]|select(.name=="LensFlow-Full-0.5.7-ARM64.apk" and .size==8658135 and .digest=="sha256:e794d9ca9b50b3d5a85c92868ff3a7f9c4e93cc4284717094cb274e521403717" and .browser_download_url=="https://github.com/lbg2002/LensFlow-Public/releases/download/v0.5.7/LensFlow-Full-0.5.7-ARM64.apk")]|length)==1'; then exit 0; fi
+            sleep 5
+          done
+          exit 1
