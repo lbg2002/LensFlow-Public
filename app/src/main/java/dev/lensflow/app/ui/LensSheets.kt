@@ -23,6 +23,8 @@ import dev.lensflow.app.R
 private data class SettingItem(val label:String,val value:String,val icon:String,val tint:Color,val onClick:()->Unit)
 
 @Composable internal fun SettingsPage(m:LensScreenState,open:(Sheet)->Unit,send:(LensAction)->Unit,bottom:Dp=98.dp){
+    var filters by remember{mutableStateOf(false)}
+    if(filters)FilterManager(m.settings,{filters=false}){send(it);filters=false}
     val updateCopy=updateAboutCopy(BuildConfig.PRIVATE_CAMERA_EDITION)
     val localSummary=remember(m.local){m.local.summarize()}
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start=16.dp,end=16.dp,top=16.dp,bottom=bottom+16.dp)){
@@ -50,6 +52,7 @@ private data class SettingItem(val label:String,val value:String,val icon:String
             SettingItem("悬浮控件",glassLabel(m.settings.glass),"sparkle",Color(0xff64d2ff)){open(Sheet.GLASS)}
         ))
         Group("分享与修图",listOf(
+            SettingItem("滤镜管理","已显示 "+(FilmLooks.ids.size-m.settings.hiddenFilters.size)+" 款","palette",Color(0xffff6347)){filters=true},
             SettingItem("接收应用",m.shareApps.firstOrNull{it.id==m.settings.shareTarget}?.title?:if(m.settings.shareTarget==null)"系统分享" else "已设置","share",Color(0xff34c759)){open(Sheet.DEFAULT_APP)},
             SettingItem("提示词预设",m.settings.presets.size.toString()+" 条","info",Color(0xffff2d55)){open(Sheet.PRESETS)}
         ))
@@ -463,12 +466,12 @@ private fun glassLabel(t:GlassChoice)=if(t==GlassChoice.SAVER)"降低透明度" 
                     Body("原件已保存，不需要再次下载。请到本地相册分享。")
                     Act("前往本地相册",{dismiss();openLocal()},primary=true,modifier=Modifier.fillMaxWidth())
                 }else{
-                    Body(if(missing.size==chosen.size)"请先保存相机原件，再从本地相册分享。" else "已有 "+(chosen.size-missing.size)+" 个原件保存。仅下载其余 "+missing.size+" 个。")
+                    Body(if(missing.size==chosen.size)"所选文件超过 512 MiB 的分享缓存上限，请先保存。" else "已有 "+(chosen.size-missing.size)+" 个原件保存。仅下载其余 "+missing.size+" 个。")
                     Act("下载 "+missing.size+" 个未保存原件",{send(LensAction.Download(missing.map{it.id}));dismiss()},m.sourceReadable()&&missing.size in 1..MAX_SAVE_FILES&&missing.all{it.readable},primary=true,modifier=Modifier.fillMaxWidth())
                     if(missing.size<chosen.size)Act("前往本地相册",{dismiss();openLocal()},modifier=Modifier.fillMaxWidth())
                 }
             }else{
-            Body(when{src==Source.LOCAL->"原片不修改、不转码。Android 可能隐去定位，接收字节或有差异；仅临时只读授权。";m.cameraFamily==CameraFamily.INSTA_ACE_PRO&&m.aceFolderLabel!=null->"只向你选择的应用临时授权读取所选文件。";else->"先确认文件已保存到手机，再交给接收应用仅读。相机 Wi-Fi 可能没有互联网；不会自动切网，是否发送由你决定。"})
+            Body(when{src==Source.CAMERA&&m.aceWireless()->"临时准备原件，仅向所选应用授予只读权限。";src==Source.LOCAL->"原片不修改、不转码。Android 可能隐去定位，接收字节或有差异；仅临时只读授权。";m.cameraFamily==CameraFamily.INSTA_ACE_PRO&&m.aceFolderLabel!=null->"只向你选择的应用临时授权读取所选文件。";else->"先确认文件已保存到手机，再交给接收应用仅读。相机 Wi-Fi 可能没有互联网；不会自动切网，是否发送由你决定。"})
             if(chosen.size>MAX_SHARE_FILES)Body("一次最多分享 $MAX_SHARE_FILES 个文件，请减少选择或分批。")
             Row(Modifier.horizontalScroll(rememberScrollState())){Chip("系统分享",target==null){target=null};if(matchingTargets)m.shareApps.forEach{a->Chip(a.title,target==a.id){target=a.id}}}
             if(m.shareTargetLoading)Body("正在查找支持这组文件的应用…")

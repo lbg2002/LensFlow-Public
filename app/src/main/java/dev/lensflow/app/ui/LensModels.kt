@@ -21,7 +21,7 @@ data class LensPhoto(
     val id:String, val name:String, val members:List<LensMember>, val date:String = "日期未知",
     val previewUri:String? = null, val detailUri:String? = null, val previewLabel:String = "无预览",
     val favorite:Boolean = false, val info:List<Pair<String,String>> = emptyList(),
-    val demoArt:Int? = null, val pixelWidth:Int? = null, val pixelHeight:Int? = null, val origin:LocalOrigin = LocalOrigin.UNKNOWN, val proxyAvailable:Boolean = false,val pairCandidateId:String?=null
+    val demoArt:Int? = null, val pixelWidth:Int? = null, val pixelHeight:Int? = null, val origin:LocalOrigin = LocalOrigin.UNKNOWN, val proxyAvailable:Boolean = false,val pairCandidateId:String?=null,val videoUri:String?=null
 )
 data class LensConnection(
     val name:String = "EOS R50", val status:String = "未连接", val online:Boolean = false,
@@ -34,6 +34,7 @@ data class LensTransfer(
     val phase:TransferPhase=if(canReconcile)TransferPhase.NEEDS_RECONCILE else if(canCancel)TransferPhase.QUEUED else if(canRetry)TransferPhase.FAILED else TransferPhase.DONE
 )
 data class LensSettings(
+    val filterOrder:List<String> = FilmLooks.ids, val hiddenFilters:Set<String> = emptySet(),
     val theme:ThemeChoice = ThemeChoice.SYSTEM, val glass:GlassChoice = GlassChoice.AUTO,
     val columns:Int = 3, val preset:String = "", val presets:List<String> = emptyList(),
     val destination:String = "Pictures/LensFlow", val shareTarget:String? = null, val lastCameraAddress:String? = null, val promptByApp:Map<String,String> = emptyMap()
@@ -84,6 +85,7 @@ sealed interface LensAction {
     data class Favorite(val source:Source,val photoIds:List<String>,val value:Boolean):LensAction
     data class Download(val memberIds:List<String>):LensAction
     data class QueryShareTargets(val source:Source,val memberIds:List<String>):LensAction
+    data class EditCopy(val source:Source,val memberId:String,val edit:PhotoEdit):LensAction
     data class Share(val source:Source,val memberIds:List<String>,val appId:String?,val prompt:String?,val stripExifGps:Boolean=false):LensAction
     data class ReviewDelete(val source:Source,val memberIds:List<String>,val revision:Long):LensAction
     data class ConfirmDelete(val token:String):LensAction
@@ -91,6 +93,7 @@ sealed interface LensAction {
     data class TransferCommand(val id:String,val retry:Boolean):LensAction
     data class Theme(val value:ThemeChoice):LensAction
     data class Glass(val value:GlassChoice):LensAction
+    data class SetFilters(val order:List<String>,val hidden:Set<String>):LensAction
     data class Columns(val value:Int):LensAction
     data class PresetList(val values:List<String>,val default:String):LensAction
     data class SetDefaultTarget(val id:String?):LensAction
@@ -205,7 +208,7 @@ internal fun LensScreenState.aceSourceStatus():String = when {
 internal fun LensScreenState.canPlayVideo(source:Source):Boolean =
     source==Source.LOCAL || aceWireless() || (cameraFamily==CameraFamily.INSTA_ACE_PRO && aceFolderLabel!=null)
 internal fun LensScreenState.shareNeedsLocalOriginal(source:Source,members:List<LensMember>):Boolean =
-    source==Source.CAMERA && cameraFamily==CameraFamily.INSTA_ACE_PRO && aceFolderLabel==null && members.isNotEmpty()
+    source==Source.CAMERA && cameraFamily==CameraFamily.INSTA_ACE_PRO && aceFolderLabel==null && members.filterNot{it.saved}.sumOf{(it.bytes?:0L).coerceIn(0L,513L shl 20)}>(512L shl 20)
 
 /** Both manual and remembered requests must reject a stale source or active session. */
 internal fun LensScreenState.aceMayConnectWifi():Boolean =

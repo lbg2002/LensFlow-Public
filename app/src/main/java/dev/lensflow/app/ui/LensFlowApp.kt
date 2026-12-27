@@ -233,7 +233,13 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
             if(focus!=null && src==Source.CAMERA && m.aceWireless() && members.size==1 && members.single().readable && !members.single().saved)
                 send(LensAction.Download(listOf(members.single().id)))
             else choose(Sheet.MEMBERS)
-        }; ViewerAction.SHARE->choose(Sheet.SHARE);ViewerAction.DELETE->choose(Sheet.DELETE)
+        }; ViewerAction.SHARE->{
+            hint=null
+            if(focus!=null && src==Source.CAMERA && m.aceWireless() && members.size==1 && members.single().readable &&
+                !m.shareNeedsLocalOriginal(src,members) && m.settings.shareTarget==null && m.settings.preset.isBlank())
+                send(LensAction.Share(src,listOf(members.single().id),null,null))
+            else choose(Sheet.SHARE)
+        };ViewerAction.DELETE->choose(Sheet.DELETE)
         ViewerAction.FAVORITE->if(currentIds.isNotEmpty()){
             val value=!photos.filter{it.id in currentIds}.all{it.favorite}
             if(focus!=null && filter==Filter.STARS && !value){val i=list.indexOfFirst{it.id==focus.id};viewer=(list.getOrNull(i+1)?:list.getOrNull(i-1))?.id}
@@ -257,17 +263,18 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
     LaunchedEffect(viewer,src,tab,m.cameraEpoch,compare){
         if(src==Source.LOCAL&&focus!=null)send(LensAction.ValidateLocalVisibility(focus.members.map{it.id}))
         if(tab!=Tab.CAMERA)send(LensAction.VisibleCameraPreviews(emptyList()))
-        else if(viewer!=null)send(LensAction.VisibleCameraPreviews(listOfNotNull(focus?.id),focus?.id))
+        else if(viewer!=null && list.size<=1)send(LensAction.VisibleCameraPreviews(listOfNotNull(focus?.id),focus?.id))
         else if(compare)send(LensAction.VisibleCameraPreviews(selected.toList().take(2)))
     }
     LaunchedEffect(searchOpen){if(searchOpen){searchFocus.requestFocus();keyboard?.show()}}
     LaunchedEffect(m.lastSavedBatch?.batchId){m.lastSavedBatch?.takeIf{it.openOnArrival&&it.batchId!=seenBatch}?.let{showBatch(it)}}
-    LaunchedEffect(hint?:m.status){val message=hint?:m.status;if(message!=null&&(message.startsWith("已交给")||message.startsWith("已打开")||message.startsWith("已保存"))){delay(4500);hint=null;send(LensAction.ClearStatus)}}
+    LaunchedEffect(hint?:m.status){val message=hint?:m.status;if(message!=null&&(message=="原图已就绪"||message.startsWith("已交给")||message.startsWith("已打开")||message.startsWith("已保存"))){delay(4500);hint=null;send(LensAction.ClearStatus)}}
 
     Box(Modifier.fillMaxSize().background(if(focus!=null||compare)Color(0xff08090c) else I.bg).statusBarsPadding().navigationBarsPadding()){
         when {
             compare&&selected.size==2->ComparePage(list.filter{it.id in selected}.map{if(src==Source.CAMERA)it.copy(previewUri=m.cameraPreviews[it.id]?:it.previewUri)else it},if(src==Source.CAMERA)m.cameraEpoch else 0L,::leave)
             focus!=null->PhotoViewer(
+                filterSettings=m.settings,
                 p=focus,rev=if(src==Source.CAMERA)m.cameraEpoch else 0L,camera=src==Source.CAMERA,
                 canDetail=m.mayRequestImage(src,focus) && focus.detailUri==null && focus.members.any{it.format==Format.JPEG && it.readable},
                 back=::leave,shift={shift(it)},info={sheet=Sheet.INFO},action={it.action()},
@@ -276,6 +283,8 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
                 next=list.getOrNull(list.indexOfFirst{it.id==focus.id}+1)?.let{if(src==Source.CAMERA)it.copy(previewUri=m.cameraPreviews[it.id]?:it.previewUri)else it},
                 onRepair={sheet=Sheet.DESTINATION},
                 items=list.map{if(src==Source.CAMERA)it.copy(previewUri=m.cameraPreviews[it.id]?:it.previewUri)else it},
+                onStrip={ids->if(src==Source.CAMERA)send(LensAction.VisibleCameraPreviews(ids,focus.id))},
+                onEdit={id,edit->hint=null;send(LensAction.EditCopy(src,id,edit))},
                 onJump=::open
             )
             tab==Tab.SETTINGS->SettingsPage(m,{sheet=it},send,dockInset)
@@ -455,7 +464,7 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
         LaunchedEffect(m.connection.busy,tab){if(m.connection.busy||tab!=Tab.CAMERA)wirelessPrompt=false}
         if(tab==Tab.CAMERA && focus==null && !compare) LinkFeedback(m,Modifier.align(Alignment.Center))
         (hint?:m.status)?.let { msg ->
-            Glass(Modifier.align(if(focus!=null||compare)Alignment.TopCenter else Alignment.BottomCenter).padding(bottom=if(focus!=null||compare)0.dp else dockInset+6.dp).padding(10.dp),22){
+            Glass(Modifier.align(if(focus!=null||compare)Alignment.TopCenter else Alignment.BottomCenter).padding(top=if(focus!=null)72.dp else 0.dp,bottom=if(focus!=null||compare)0.dp else dockInset+6.dp).padding(10.dp),22){
                 Row(Modifier.widthIn(max=460.dp).padding(start=14.dp,end=4.dp),verticalAlignment=Alignment.CenterVertically){
                     Text(msg,Modifier.weight(1f,false),fontSize=13.sp,color=I.fg)
                     IconAct("close","关闭消息",{hint=null;send(LensAction.ClearStatus)})
@@ -662,7 +671,7 @@ internal fun SizeText(v:Long?)=when {
 @Composable private fun GalleryCover(p:LensPhoto,revision:Long,modifier:Modifier) {
     if(!p.isVideo) ShotImage(p,"$revision:"+p.id,modifier)
     else Box(modifier.background(Brush.verticalGradient(listOf(Color(0xff232d38),Color(0xff14181f)))),contentAlignment=Alignment.Center) {
-        if(p.previewUri?.endsWith(".thumb")==true)ShotImage(p,"$revision:"+p.id,Modifier.fillMaxSize())
+        VideoCover(p,revision,Modifier.fillMaxSize())
         Box(Modifier.size(36.dp).clip(CircleShape).background(Color.Black.copy(alpha=.46f)).border(0.75.dp,Color.White.copy(alpha=.35f),CircleShape),contentAlignment=Alignment.Center){
             Glyph("play",Color.White,Modifier.size(16.dp).semantics { contentDescription="视频" })
         }

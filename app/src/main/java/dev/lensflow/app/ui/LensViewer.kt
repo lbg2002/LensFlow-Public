@@ -53,6 +53,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -218,9 +219,10 @@ private suspend fun tile(ctx:Context,uri:String,h:Header,v:ViewMap,s:IntSize):Ti
 }
 
 @Composable internal fun PhotoViewer(
+    filterSettings:LensSettings=LensSettings(),
     p:LensPhoto,rev:Long,camera:Boolean,canDetail:Boolean,back:()->Unit,shift:(Int)->Unit,info:()->Unit,action:(ViewerAction)->Unit,
     canPlay:Boolean=true,index:Int=0,count:Int=1,previous:LensPhoto?=null,next:LensPhoto?=null,onRepair:()->Unit={},
-    items:List<LensPhoto> = emptyList(),onJump:(LensPhoto)->Unit={}
+    items:List<LensPhoto> = emptyList(),onStrip:(List<String>)->Unit={},onEdit:(String,PhotoEdit)->Unit={_,_->},onJump:(LensPhoto)->Unit={}
 ){
     var shown by remember(p.isVideo){mutableStateOf(true)}
     val ctx=LocalContext.current
@@ -230,6 +232,17 @@ private suspend fun tile(ctx:Context,uri:String,h:Header,v:ViewMap,s:IntSize):Ti
     val chromeVisible=shown||alwaysShow||p.isVideo
     val animMs=if(I.saver)0 else 180
     val stripState=rememberLazyListState()
+    var editing by remember(p.id){mutableStateOf(false)}
+    val editable=p.members.firstOrNull{it.readable && (it.format==Format.JPEG || (!camera && it.format==Format.OTHER))}
+    val report by rememberUpdatedState(onStrip)
+    LaunchedEffect(stripState,p.id,chromeVisible,camera){
+        if(camera)snapshotFlow{
+            (listOf(p.id)+stripState.layoutInfo.visibleItemsInfo.mapNotNull{
+                it.key.toString().takeIf{k->k.startsWith("strip:")}?.removePrefix("strip:")
+            }).distinct().take(20)
+        }.distinctUntilChanged().collect{report(it)}
+    }
+    if(editing && editable!=null)EditDialog(p,rev,filterSettings,{editing=false}){editing=false;onEdit(editable.id,it)}
     LaunchedEffect(index,items.size){
         if(items.size>1 && index in items.indices){
             stripState.animateScrollToItem((index-2).coerceAtLeast(0))
@@ -243,7 +256,7 @@ private suspend fun tile(ctx:Context,uri:String,h:Header,v:ViewMap,s:IntSize):Ti
                     .pointerInput(p.id){var x=0f;var y=0f;detectDragGestures(onDragStart={x=0f;y=0f},onDrag={ev,delta->x+=delta.x;y+=delta.y;ev.consume()},onDragEnd={if(abs(x)>size.width*.22f&&abs(x)>abs(y)*1.3f){if(x<0&&next!=null)shift(1)else if(x>0&&previous!=null)shift(-1)}else if(y>96.dp.toPx()&&abs(y)>abs(x)*1.4f)back()})}.padding(24.dp),
                 horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center
             ){
-                if(p.previewUri?.endsWith(".thumb")==true) ShotImage(p,"$rev:"+p.id,Modifier.fillMaxWidth().height(200.dp),fit=true)
+                if(p.previewUri?.endsWith(".thumb")==true || p.videoUri!=null) VideoCover(p,rev,Modifier.fillMaxWidth().height(200.dp),true)
                 else Glass(Modifier.size(84.dp),42){Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){Glyph("play",I.accent,Modifier.size(34.dp))}}
                 Spacer(Modifier.height(16.dp))
                 Text(p.name,color=I.fg,fontSize=17.sp,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
@@ -272,6 +285,8 @@ private suspend fun tile(ctx:Context,uri:String,h:Header,v:ViewMap,s:IntSize):Ti
                                 Text(dateTitle(p.date).takeIf{it!="日期未知"}?:p.name,color=I.fg,fontSize=15.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
                                 Text("${index+1} / $count  ·  ${p.previewLabel}",color=I.sub,fontSize=12.sp,maxLines=1,style=TabularStyle)
                             }
+                            if(editable!=null && p.demoArt==null && (p.detailUri!=null||p.previewUri!=null))
+                                TextButton(onClick={editing=true}){Text("编辑",color=I.accent)}
                             IconAct("info","文件信息",info)
                         }
                     }
@@ -323,7 +338,12 @@ private suspend fun tile(ctx:Context,uri:String,h:Header,v:ViewMap,s:IntSize):Ti
                                         .clickable{if(!current)onJump(item)}
                                 ){
                                     if(!item.isVideo) ShotImage(item,"$rev:"+item.id,Modifier.fillMaxSize())
-                                    else Box(Modifier.fillMaxSize().background(Color(0xff232a33)),contentAlignment=Alignment.Center){Glyph("play",Color.White,Modifier.size(14.dp))}
+                                    else Box(Modifier.fillMaxSize().background(Color(0xff232a33)),contentAlignment=Alignment.Center){
+                                        VideoCover(item,rev,Modifier.fillMaxSize())
+                                        Box(Modifier.size(18.dp).clip(CircleShape).background(Color.Black.copy(alpha=.5f)),contentAlignment=Alignment.Center){
+                                            Glyph("play",Color.White,Modifier.size(10.dp))
+                                        }
+                                    }
                                 }
                             }
                         }

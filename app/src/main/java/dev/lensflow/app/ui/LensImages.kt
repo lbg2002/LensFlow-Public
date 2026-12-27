@@ -123,3 +123,21 @@ internal object LensBitmaps {
         drawRect(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(alpha=.16f)),startY=h*.7f,endY=h))
     }
 }
+
+@Composable internal fun VideoCover(photo:LensPhoto,rev:Long,modifier:Modifier,fit:Boolean=false){
+    if(photo.previewUri?.endsWith(".thumb")==true){
+        ShotImage(photo,"$rev:"+photo.id,modifier,fit=fit)
+        return
+    }
+    val address=photo.videoUri?:return
+    val context=LocalContext.current.applicationContext
+    val frame by produceState<Bitmap?>(null,address,rev){
+        value=withContext(Dispatchers.IO){
+            val uri=Uri.parse(address)
+            if(uri.scheme!="content")null else runCatching{
+                context.contentResolver.loadThumbnail(uri,android.util.Size(384,384),null)
+            }.getOrNull()
+        }
+    }
+    frame?.let{Image(it.asImageBitmap(),null,modifier,contentScale=if(fit)ContentScale.Fit else ContentScale.Crop)}
+}
