@@ -228,7 +228,12 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
     fun choose(s:Sheet){if(members.isEmpty()) hint="请先选择文件" else sheet=s}
     val action:ViewerAction.()->Unit = { when(this) {
         ViewerAction.DETAIL->if(focus!=null && m.mayRequestImage(src,focus) && focus.detailUri==null && focus.members.any{it.format==Format.JPEG && it.readable}) send(LensAction.RequestDetail(focus.id))
-        ViewerAction.DOWNLOAD->choose(Sheet.MEMBERS); ViewerAction.SHARE->choose(Sheet.SHARE);ViewerAction.DELETE->choose(Sheet.DELETE)
+        ViewerAction.DOWNLOAD->{
+            hint=null
+            if(focus!=null && src==Source.CAMERA && m.aceWireless() && members.size==1 && members.single().readable && !members.single().saved)
+                send(LensAction.Download(listOf(members.single().id)))
+            else choose(Sheet.MEMBERS)
+        }; ViewerAction.SHARE->choose(Sheet.SHARE);ViewerAction.DELETE->choose(Sheet.DELETE)
         ViewerAction.FAVORITE->if(currentIds.isNotEmpty()){
             val value=!photos.filter{it.id in currentIds}.all{it.favorite}
             if(focus!=null && filter==Filter.STARS && !value){val i=list.indexOfFirst{it.id==focus.id};viewer=(list.getOrNull(i+1)?:list.getOrNull(i-1))?.id}
@@ -503,7 +508,10 @@ internal enum class Sheet { CONNECTION, FILTER, TASKS, SHARE, DELETE, MEMBERS, I
                 confirmButton={TextButton(onClick={switchDevice(next)}){Text("切换来源")}},
                 dismissButton={TextButton(onClick={pendingDevice=null}){Text("保留当前来源")}})
         }
-        m.playback?.let{item->key(item){PlaybackDialog(item){send(LensAction.ClosePlayback)}}}
+        m.playback?.let{item->key(item){PlaybackDialog(item,retry={
+            send(LensAction.ClosePlayback)
+            focus?.let{send(LensAction.PlayLocalVideo(src,it.id,false,true))}
+        }){send(LensAction.ClosePlayback)}}}
         sheet?.let { panel ->
             LensSheet(panel,m,src,rev,members,focus,query,reverse,filter,{q,r,f->query=q;reverse=r;filter=f},{dismiss()},{finishSheet(true)},send,{goto(Tab.LOCAL)},onBurst=::openBurst,onPick=::pickCollection)
         }

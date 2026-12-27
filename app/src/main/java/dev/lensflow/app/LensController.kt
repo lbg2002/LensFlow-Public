@@ -58,20 +58,25 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     private var usbKey:String?=null
     private val visibleOnly=ConcurrentHashMap.newKeySet<String>()
     private var radioPausedAt:Long?=null
-    private val releaseIdleRadio=Runnable{if(!foreground&&!stop.get()&&aceRadio!=null)reset()}
+    private val releaseIdleRadio=object:Runnable{
+        override fun run(){
+            if(foreground||stop.get()||aceRadio==null)return
+            if(cancellation.isNotEmpty())main.postDelayed(this,60_000L) else reset()
+        }
+    }
     private fun clearRadioTimeout(){main.removeCallbacks(releaseIdleRadio);radioPausedAt=null}
     fun resumeForeground(){
-        if(radioPausedAt?.let{SystemClock.elapsedRealtime()-it>=120_000L}==true && aceRadio!=null)reset()
+        if(radioPausedAt?.let{AceSessionPolicy.expired(SystemClock.elapsedRealtime()-it,cancellation.isNotEmpty())}==true && aceRadio!=null)reset()
         clearRadioTimeout()
         if(!foreground){autoAce.resume();searched=false};foreground=true;ReleaseDownload.observer=updateObserver;renderDownload();watchAce();if(!stop.get()){if(reader!=null)visiblePreviews(visiblePreviewIds);pumpLocalChecks()}}
-    fun pauseForeground(){foreground=false;videoTicket++;state.playback?.stream?.close();stopAceWatch();burstEpoch.incrementAndGet();if(state.burstLoading)state=state.copy(burstLoading=false,burstMessage="已停止候选读取，请重新请求");stopPreviewRequests(true);localTrashFence.invalidate();if(visibleOnly.isNotEmpty()){val a=aceSession;if(a!=null)Thread({a.cancelRead()},"LensFlow-pause-copy").start()};if(state.playback!=null)state=state.copy(playback=null);if(aceRadio!=null && !aceLinking && state.connection.online && cancellation.isEmpty() && detailPending.isEmpty()){
+    fun pauseForeground(){foreground=false;videoTicket++;state.playback?.stream?.close();stopAceWatch();burstEpoch.incrementAndGet();if(state.burstLoading)state=state.copy(burstLoading=false,burstMessage="已停止候选读取，请重新请求");stopPreviewRequests(true);localTrashFence.invalidate();if(visibleOnly.isNotEmpty()){val a=aceSession;if(a!=null)Thread({a.cancelRead()},"LensFlow-pause-copy").start()};if(state.playback!=null)state=state.copy(playback=null);if(aceRadio!=null && !aceLinking && state.connection.online){
             radioPausedAt=SystemClock.elapsedRealtime()
             main.removeCallbacks(releaseIdleRadio)
-            main.postDelayed(releaseIdleRadio,120_000L)
+            main.postDelayed(releaseIdleRadio,AceSessionPolicy.IDLE_MS)
             val port=aceRadio
-            Thread({port?.stopPreview()},"LensFlow-pause-preview").start()
+            if(cancellation.isEmpty() && detailPending.isEmpty())Thread({port?.stopPreview()},"LensFlow-pause-preview").start()
         }else if(wifiResource.get()!=null||wifiForegroundAttempt||aceRadio!=null||aceLinking)reset()
-        visibleOnly.forEach{id->cancellation[id]?.let{token->if(transferOwner.cancel(id,token))queuedCancelled(id)}}}
+        if(aceRadio==null)visibleOnly.forEach{id->cancellation[id]?.let{token->if(transferOwner.cancel(id,token))queuedCancelled(id)}}}
     private var wifiForegroundAttempt=false
     private val wifiResource=java.util.concurrent.atomic.AtomicReference<Closeable?>(null)
     private var wifiSession:WifiAlbum?=null
@@ -417,12 +422,39 @@ internal class LensController(private val act:MainActivity,private val pick:()->
             if(cancellation.isNotEmpty()||detailPending.isNotEmpty())return say("请等待当前传输完成")
             val token=++videoTicket
             stopPreviewRequests(true)
-            say("正在读取视频…")
+            say(if(e.cache)"正在缓存原片，完成后自动播放…" else "正在读取视频…")
             work{
-                val stream=runCatching{AceVideoSource(radio,a.ref){valid(g)&&foreground&&token==videoTicket}}.getOrNull()
+                val stream=runCatching{
+                    val video=AceVideoSource(radio,a.ref){valid(g)&&foreground&&token==videoTicket}
+                    if(AceSessionPolicy.tryCache(video.size,e.cache,!e.cache && video.seekable())){
+                        ui{if(valid(g)&&token==videoTicket)say("正在缓存视频 · "+SizeText(video.size))}
+                        if(!video.cache(AceSessionPolicy.MANUAL_LIMIT)&&e.cache){video.close();error("Cache unavailable")}
+                    }
+                    if(video.localFd!=null)runCatching{
+                        val image=video.cover()
+                        if(image!=null&&valid(g)&&token==videoTicket){
+                            val dir=thumbnailDir().apply{mkdirs()}
+                            val target=File(dir,e.photoId+".thumb")
+                            val tmp=File.createTempFile("cover-",".part",dir)
+                            try{
+                                tmp.writeBytes(image)
+                                if(tmp.renameTo(target)){
+                                    val removed=previewFiles.record(target,setOf(e.photoId))
+                                    ui{if(valid(g)){
+                                        removed.forEach{cached.remove(it);previewSchedule.evict(it)}
+                                        if(e.photoId !in removed)cached[e.photoId]=Uri.fromFile(target).toString()
+                                        state=state.copy(cameraPreviews=cached.toMap())
+                                    }}
+                                }
+                            }finally{tmp.delete()}
+                        }
+                    }
+                    video
+                }.getOrNull()
+                val reason=if(stream==null && e.cache)radio.fileIssue().ifBlank{"原片缓存未完成，请检查可用空间和相机连接"} else "相机未返回视频大小"
                 ui{
                     if(!valid(g)||!foreground||token!=videoTicket)stream?.close()
-                    else if(stream==null){say("无法读取视频长度，请检查相机连接");visiblePreviews(visiblePreviewIds)}
+                    else if(stream==null){say(reason);visiblePreviews(visiblePreviewIds)}
                     else state=state.copy(playback=LensPlayback("",a.name,false,stream),status=null)
                 }
             }
@@ -692,6 +724,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     }
     private fun reset():Long {
         localTrashFence.invalidate()
+        videoTicket++;state.playback?.stream?.close()
         val g=sessions.invalidate();burstEpoch.incrementAndGet();stopPreviewRequests(false);pagePresentation=PagePresentation();offlineCursor=null;offlineRevision=null;stopAce();stopWifi();usbGrant?.close();usbGrant=null
         cancelOwnedTransfers();requested.clear();cached.clear();saved.clear();manualPairs.clear();splitPairs.clear();retryGroup.clear()
         val prior=usb;usb=null;usbKey=null;reader=null;demo=null;camera=emptyMap()
@@ -804,7 +837,9 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         val src=reader?:return say("需要重新连接");val gen=sessionGeneration.get();val cg=cacheEpoch.get()
         if(src is AceDirectorySession){work{val u=src.originalUri(a.ref);ui{if(valid(gen)&&u!=null)state=state.copy(camera=state.camera.map{if(it.id==photoId)it.copy(detailUri=u.toString(),previewLabel="JPEG 原件 · 只读预览")else it})}};return}
         if((a.bytes?:0)>128L*1024*1024)return say("该原图超过临时预览上限，请使用保存原图")
+        if(src is AceWirelessReadPort && cancellation.isNotEmpty())return say("正在保存，请稍后查看原图")
         if(!detailPending.add(photoId))return
+        if(src is AceWirelessReadPort)stopPreviewRequests(true)
         say("正在读取原图…")
         work{try{
             val dir=File(app.cacheDir,"lens-detail").apply{mkdirs()};val file=File(dir,"$photoId.jpg")
@@ -819,7 +854,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
             val existing=dir.listFiles().orEmpty().filter{it.isFile}.sortedBy{it.lastModified()};var occupied=existing.sumOf{it.length()}
             for(old in existing){if(occupied<=256L*1024*1024)break;val size=old.length();if(old!=file&&old.delete())occupied-=size}
             ui{if(valid(gen)&&cg==cacheEpoch.get())state=state.copy(camera=state.camera.map{p->if(p.id==photoId)p.copy(detailUri=Uri.fromFile(file).toString(),previewLabel="JPEG 原件 · 临时预览")else if(p.detailUri?.startsWith("file:")==true && !File(Uri.parse(p.detailUri).path?:"").isFile)p.copy(detailUri=null)else p},status="原图已就绪")}
-        }finally{detailPending.remove(photoId)}}
+        }finally{detailPending.remove(photoId);ui{if(valid(gen)&&foreground&&src is AceWirelessReadPort)visiblePreviews(visiblePreviewIds)}}}
     }
     private fun stopPreviewRequests(keep:Boolean){
         previewRetry?.let(main::removeCallbacks);previewRetry=null
@@ -836,7 +871,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
     }
     private fun thumb(id:String){if(id in camera)visiblePreviews(listOf(id)+visiblePreviewIds,id)}
     private fun pumpPreviews(){
-        if(stop.get()||!foreground||state.playback?.stream!=null)return
+        if(stop.get()||!foreground||state.playback?.stream!=null||(aceRadio!=null&&(cancellation.isNotEmpty()||detailPending.isNotEmpty())))return
         previewRetry?.let(main::removeCallbacks);previewRetry=null
         val request=previewSchedule.poll()
         if(request==null){
@@ -1020,11 +1055,11 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         }
         if(tr is dev.lensflow.core.TransferResult.Failed && src is AceWirelessReadPort){
             error(when(tr.reason){
-                dev.lensflow.core.TransferFailure.IO -> when(val step=src.readStage){
+                dev.lensflow.core.TransferFailure.IO -> src.fileIssue().ifBlank{when(val step=src.readStage){
                     "读取原件数据"->"原件传输中断，请重试"
                     "相机响应超时","相机热点不可达","系统限制相机网络","原件数据不完整"->step
                     else->"${step}失败，请重试"
-                }
+                }}
                 dev.lensflow.core.TransferFailure.SOURCE_CHANGED -> "相机文件发生变化，请刷新相册"
                 dev.lensflow.core.TransferFailure.LIMIT -> "临时空间不足，请直接保存原件"
                 dev.lensflow.core.TransferFailure.CANCELLED -> "已取消读取"
@@ -1048,12 +1083,21 @@ internal class LensController(private val act:MainActivity,private val pick:()->
         val members=batch.map{it.ref};val sandbox=demo
         val total=if(batch.all{it.bytes!=null})runCatching{batch.fold(0L){n,a->Math.addExact(n,a.bytes!!)}}.getOrNull() else null
         val job=LensTransfer(uuid,"原图 · ${batch.size} 个文件","前台传输",0,total,canCancel=true)
-        state=state.copy(transfers=(listOf(job)+state.transfers).take(100))
+        state=state.copy(transfers=(listOf(job)+state.transfers).take(100),status="正在准备保存…")
+        if(src is AceWirelessReadPort)stopPreviewRequests(true)
         val known=copies
         val selectedPairs=state.camera.mapNotNull{p->p.members.map{it.id}.takeIf{it.size==2&&it.all{member->member in ids}}}
         val execute:(TransferProgress?)->Unit={ fg ->
             val finished=mutableListOf<String>();val publishedIds=linkedSetOf<String>();val receiptByMember=HashMap<String,String>();var bytes=0L;var reportAt=0L;val startTime=SystemClock.elapsedRealtime()
             fun update(phase:TransferPhase,status:String,n:Long,retry:Boolean=false){fg?.report(if(total==null)n else n.coerceAtMost(total),total);ui{
+                if(valid(g)&&src is AceWirelessReadPort){
+                    say(when(phase){
+                        TransferPhase.DONE->"已保存 ${finished.size} 个文件"
+                        TransferPhase.SAVING->if(finished.size==batch.size)"保存完成，正在核对…" else "正在保存 ${finished.size+1} / ${batch.size} · ${n/1024} KiB"
+                        TransferPhase.VERIFYING->"正在校验原件…"
+                        else->status.take(100)
+                    })
+                }
                 val dt=(SystemClock.elapsedRealtime()-startTime).coerceAtLeast(1)
                 val speed=if(n>0)n*1000/dt else 0
                 state=state.copy(transfers=state.transfers.map{if(it.id==uuid)it.copy(bytes=n,status=status,rate=if(speed>0)"${speed/1024} KiB/s" else null,eta=if(speed>0&&total!=null&&total>n)"${(total-n)/speed}s" else null,canCancel=phase.active,canRetry=retry,canReconcile=phase==TransferPhase.NEEDS_RECONCILE,phase=phase)else it})
@@ -1096,7 +1140,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
             }finally{
                 // Preserve only groups whose two actual members were both selected and have receipts.
                 val pairs=prefs.edit();ReceiptPairPolicy.savedPairs(selectedPairs,ids.toSet(),receiptByMember).forEach{(x,y)->pairs.putString("pairedReceipt:$x",y);pairs.putString("pairedReceipt:$y",x)};pairs.apply()
-                members.forEach{sandbox?.setBusy(it,false)};transferOwner.finish(uuid,cancel);ownedTransfers.remove(uuid);visibleOnly.remove(uuid);ui{if(publishedIds.isNotEmpty())state=state.copy(lastSavedBatch=LensSavedBatch(uuid,publishedIds.toSet(),publishedIds.size));reloadLocal();if(valid(g))refreshSavedLabels()}}
+                members.forEach{sandbox?.setBusy(it,false)};transferOwner.finish(uuid,cancel);ownedTransfers.remove(uuid);visibleOnly.remove(uuid);ui{if(publishedIds.isNotEmpty())state=state.copy(lastSavedBatch=LensSavedBatch(uuid,publishedIds.toSet(),publishedIds.size));reloadLocal();if(valid(g)){refreshSavedLabels();if(src is AceWirelessReadPort&&foreground)visiblePreviews(visiblePreviewIds)}}}
         }
         fun runClaimed(progress:TransferProgress?){
             if(!transferOwner.begin(uuid,cancel)){ownedTransfers.remove(uuid);visibleOnly.remove(uuid)
@@ -1494,7 +1538,7 @@ internal class LensController(private val act:MainActivity,private val pick:()->
             }
         }
     }
-    fun close(){pauseUpdates();foreground=false;stopAceWatch();stopPreviewRequests(false);aceConsentDialog?.dismiss();aceConsentDialog=null;stopAce();stopWifi();localTrashFence.invalidate();stop.set(true);sessions.invalidate();cancelOwnedTransfers();usbGrant?.close();val s=usb;usb=null
+    fun close(){state.playback?.stream?.close();pauseUpdates();foreground=false;stopAceWatch();stopPreviewRequests(false);aceConsentDialog?.dismiss();aceConsentDialog=null;stopAce();stopWifi();localTrashFence.invalidate();stop.set(true);sessions.invalidate();cancelOwnedTransfers();usbGrant?.close();val s=usb;usb=null
         thumbs.shutdownNow();io.shutdownNow();libraryIo.shutdownNow();libraryChecksIo.shutdownNow();Thread({runCatching{s?.close()};runCatching{db.close()}},"LensFlow-close").start()}
 }
 

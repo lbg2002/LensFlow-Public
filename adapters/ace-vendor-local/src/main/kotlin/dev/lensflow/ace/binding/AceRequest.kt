@@ -19,6 +19,7 @@ internal fun cameraClient(network:Network)=OkHttpClient.Builder()
 internal class AceRequest(client:OkHttpClient,uri:URI,range:String?,preview:Boolean){
     private val call=client.newCall(Request.Builder().url(uri.toASCIIString())
         .header("Accept-Encoding","identity")
+        .header("Connection","close")
         .apply{if(range!=null)header("Range",range)}
         .build())
     init { if(preview)call.timeout().timeout(12,TimeUnit.SECONDS) }

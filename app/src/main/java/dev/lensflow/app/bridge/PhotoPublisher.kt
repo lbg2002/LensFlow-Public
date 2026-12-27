@@ -89,7 +89,10 @@ class PhotoPublisher(context:Context) {
                         runCatching{write(j,"VERIFY_REQUIRED")}
                         throw PublishUncertain(id,IOException("目标目录存在未完成项，请核对；原文件未改"))
                     }
-                    write(j,"FAILED");throw IOException("原件未保存："+v.reason)
+                    write(j,"FAILED")
+                    val why=if(source is dev.lensflow.ace.AceWirelessReadPort && v.reason==dev.lensflow.core.TransferFailure.IO)
+                        source.fileIssue().ifBlank{source.readStage+"失败"} else v.reason.toString()
+                    throw IOException("原件未保存："+why)
                 }
                 dev.lensflow.core.TransferResult.NeedsReconcile -> {
                     runCatching{write(j,"VERIFY_REQUIRED")};throw PublishUncertain(id,IOException("存储提供方未确认提交"))

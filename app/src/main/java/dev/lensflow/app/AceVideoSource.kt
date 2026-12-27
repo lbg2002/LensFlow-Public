@@ -20,7 +20,23 @@ internal class AceVideoSource(
     private var remaining=Long.MAX_VALUE
     private var deadline=Long.MAX_VALUE
     override fun getSize()=length
-    override fun close(){closed=true}
+    @Volatile private var local:android.os.ParcelFileDescriptor?=null
+    val localFd get()=local?.fileDescriptor
+    val canCache get()=length in 1..AceSessionPolicy.MANUAL_LIMIT
+    fun seekable():Boolean=runCatching{
+        val sample=ByteArray(16)
+        length>=16 && readAt(0,sample,0,16)==16 && readAt(length-16,sample,0,16)==16
+    }.getOrDefault(false)
+    fun cache(limit:Long):Boolean {
+        if(closed||!active()||length>limit)return false
+        val fd=port.localVideo(ref,limit)?:return false
+        synchronized(this){
+            if(closed||!active()||fd.statSize!=length){fd.close();return false}
+            local=fd
+        }
+        return true
+    }
+    override fun close(){closed=true;runCatching{local?.close()};local=null}
     @Synchronized override fun readAt(position:Long,buffer:ByteArray,offset:Int,size:Int):Int{
         if(closed||!active()||position<0||System.nanoTime()>deadline)throw IOException("Stopped")
         if(size==0)return 0
@@ -61,6 +77,15 @@ internal class AceVideoSource(
         return null
     }
     fun cover():ByteArray? {
+        if(local==null && length<=AceSessionPolicy.COVER_LIMIT)cache(AceSessionPolicy.COVER_LIMIT)
+        if(local==null)return remoteCover()
+        val decoder=MediaMetadataRetriever()
+        return try{
+            decoder.setDataSource(requireNotNull(localFd))
+            decoder.getScaledFrameAtTime(-1,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,480,480)?.let(::jpeg)
+        }finally{decoder.release()}
+    }
+    private fun remoteCover():ByteArray? {
         remaining=16L shl 20
         deadline=System.nanoTime()+16_000_000_000L
         val tail=minOf(length,512L*1024).toInt()

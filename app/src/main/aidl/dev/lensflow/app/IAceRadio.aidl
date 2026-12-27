@@ -10,7 +10,9 @@ interface IAceRadio {
     byte[] mediaChunk(String path, long position, int count);
     byte[] thumbnail(String path);
     long[] metadata(String path);
+    ParcelFileDescriptor localVideo(String path,long limit);
     ParcelFileDescriptor stream(String path);
     int streamResult();
+    int fileIssue();
     oneway void cancel();
 }

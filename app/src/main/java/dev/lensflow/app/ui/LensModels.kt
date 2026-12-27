@@ -65,7 +65,7 @@ sealed interface LensAction {
     object ForgetAce:LensAction
     data class AcePageVisible(val visible:Boolean):LensAction
     object MoreAce:LensAction
-    data class PlayLocalVideo(val source:Source,val photoId:String,val preferProxy:Boolean):LensAction
+    data class PlayLocalVideo(val source:Source,val photoId:String,val preferProxy:Boolean,val cache:Boolean=false):LensAction
     object ClosePlayback:LensAction
     data class Connect(val method:ConnectMethod,val address:String?=null):LensAction
     object Disconnect:LensAction

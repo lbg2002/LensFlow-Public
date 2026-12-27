@@ -200,7 +200,7 @@ private class OfficialAceSession(private val cm:ConnectivityManager,private val 
         if(relativePath !in known)return null
         val generation=ioEpoch.get()
         // Some camera firmwares reject HEAD, omit its length or only implement GET.
-        for(ranged in listOf(true,false)){
+        for(ranged in listOf(false,true)){
             val c=connection(relativePath,if(ranged)"bytes=0-0" else null)
             if(!currentHttp.compareAndSet(null,c)){c.disconnect();throw IOException("Transfer busy")}
             try{
@@ -216,10 +216,37 @@ private class OfficialAceSession(private val cm:ConnectivityManager,private val 
                 if(old!=null&&!AceHttp.compatible(old.first,old.second,size,stamp))throw dev.lensflow.core.SourceChangedException("Camera file changed")
                 return WirelessObject(relativePath,size,(old?.second?:stamp).takeIf{it>0})
             }catch(e:dev.lensflow.core.SourceChangedException){throw e}
-            catch(e:IOException){if(!ranged||ioEpoch.get()!=generation)throw e}
+            catch(e:IOException){if(ranged||ioEpoch.get()!=generation)throw e}
             finally{currentHttp.compareAndSet(c,null);c.disconnect()}
         }
         throw IOException("Media unavailable")
+    }
+    private val downloading=AtomicReference<Job?>()
+    override fun fetchFile(path:String,dir:File,expected:Long):File {
+        val generation=ioEpoch.get()
+        val before=checked[path]?:throw IOException("Missing size")
+        require(path in known && before.first==expected && expected>0 && dir.isDirectory)
+        val target=AceEndpointPolicy.originalUri(endpoint,path)
+        requireCurrentSession()
+        if(cm.boundNetworkForProcess!=network)throw IOException("Route changed")
+        val local=runBlocking(Dispatchers.IO){
+            val owner=coroutineContext.job
+            check(downloading.compareAndSet(null,owner))
+            try{
+                if(ioEpoch.get()!=generation)throw InterruptedIOException()
+                withTimeout(if(expected<=(128L shl 20))120000L else 600000L){
+                    device.file.downloadMediaFile(target.toASCIIString(),dir.absolutePath){received,total->
+                        if(received>expected || total>expected || generation!=ioEpoch.get())owner.cancel()
+                    }.getOrThrow()
+                }
+            }finally{downloading.compareAndSet(owner,null)}
+        }
+        val file=File(local)
+        if(!java.nio.file.Files.isRegularFile(file.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS) ||
+            file.canonicalFile.parentFile!=dir.canonicalFile || file.length()!=expected)throw EOFException()
+        if(ioEpoch.get()!=generation)throw InterruptedIOException()
+        requireCurrentSession()
+        return file
     }
     private data class Window(val path:String,val start:Long,val bytes:ByteArray)
     @Volatile private var window:Window?=null
@@ -235,7 +262,7 @@ private class OfficialAceSession(private val cm:ConnectivityManager,private val 
                 return w.bytes.copyOfRange(offset.toInt(),offset.toInt()+count)
         }
         val end=position+minOf(512L*1024,size-position)-1
-        val c=connection(relativePath,"bytes=$position-$end",preview=true)
+        val c=connection(relativePath,"bytes=$position-",preview=true)
         if(!currentHttp.compareAndSet(null,c)){c.disconnect();throw IOException("Transfer busy")}
         try {
             AceHttp.requireBinary(c.contentType,c.contentEncoding)
@@ -308,7 +335,7 @@ private class OfficialAceSession(private val cm:ConnectivityManager,private val 
             }
         }catch(t:Throwable){currentHttp.compareAndSet(c,null);c.disconnect();throw t}
     }
-    override fun cancelRead(){ioEpoch.incrementAndGet();currentHttp.getAndSet(null)?.disconnect()}
+    override fun cancelRead(){ioEpoch.incrementAndGet();downloading.get()?.cancel();currentHttp.getAndSet(null)?.disconnect()}
     override fun close(){
         if(!closed.compareAndSet(false,true))return
         dead.set(true);cancelRead();window=null;client.connectionPool.evictAll();known.clear();checked.clear();if(monitoring)runCatching{cm.unregisterNetworkCallback(networkMonitor)}

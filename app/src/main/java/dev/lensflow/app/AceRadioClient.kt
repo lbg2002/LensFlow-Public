@@ -28,8 +28,8 @@ internal class AceRadioClient(
     override var fingerprint:String? = null
         private set
 
+    private val request=Intent(app,AceRadioService::class.java).setAction(UUID.randomUUID().toString())
     fun bind():AceRadioClient {
-        val request = Intent(app,AceRadioService::class.java).setAction(UUID.randomUUID().toString())
         bound = app.bindService(request,this,Context.BIND_AUTO_CREATE)
         if (!bound) {
             runCatching { app.unbindService(this) }
@@ -54,6 +54,7 @@ internal class AceRadioClient(
                         if (closed.get() || delivered) return@post
                         if (!AcePairing.accepts(expected,key)) return@post failedConnection("相机身份不匹配")
                         fingerprint = key
+                        runCatching{app.startForegroundService(request)}
                         delivered = true
                         reply(Result.success(this@AceRadioClient))
                     }
@@ -110,8 +111,11 @@ internal class AceRadioClient(
         if (data.size != 2 || data[0] <= 0) throw IOException("Invalid metadata")
         return WirelessObject(relativePath,data[0],data[1].takeIf { it > 0 })
     }
+    override fun fileIssue()=call{it.fileIssue()}
+    override fun localVideo(path:String,limit:Long)=call{it.localVideo(path,limit)}
     override fun openOriginal(relativePath:String):InputStream {
         val fd=call{it.stream(relativePath)}?:throw IOException("Stream unavailable")
+        if(fd.statSize>=0L)return ParcelFileDescriptor.AutoCloseInputStream(fd)
         return object:java.io.FilterInputStream(ParcelFileDescriptor.AutoCloseInputStream(fd)){
             override fun read(b:ByteArray)=read(b,0,b.size)
             override fun read(b:ByteArray,off:Int,len:Int):Int {

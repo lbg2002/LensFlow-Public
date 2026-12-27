@@ -24,6 +24,9 @@ interface AuthorizedAceWifi : Closeable {
     /** No HTTP redirect/fallback, no re-encoding, no LRV fallback, no full buffering. */
     fun mediaChunk(relativePath:String,position:Long,count:Int):ByteArray?=null
     fun thumbnail(relativePath:String):ByteArray?=null
+    fun fileIssue():Int=0
+    fun fetchFile(path:String,dir:File,expected:Long):File?=null
+    fun localVideo(path:String,limit:Long):android.os.ParcelFileDescriptor?=null
     fun openOriginal(relativePath:String):InputStream
     /** Must unblock any current blocking vendor download, including a still-opening stream. */
     fun cancelRead()
@@ -85,8 +88,24 @@ class AceWirelessReadPort(private val link:AuthorizedAceWifi):VerifiedOriginalSo
         if(prior==null && !e.observed.compareAndSet(null,m) && e.observed.get()!=m)return null
         active();return m
     }
+    fun fileIssue():String=when(runCatching{link.fileIssue()}.getOrDefault(0)){
+        1->"缓存空间不足"
+        2->"相机返回的文件大小不一致"
+        3->"相机响应超时"
+        4->"影石下载接口未完成传输"
+        5->"相机返回的文件格式异常"
+        6->"文件大小超出缓存范围"
+        else->""
+    }
     @Volatile var readStage:String="准备读取"
         private set
+    @Synchronized fun localVideo(ref:Ref,limit:Long):android.os.ParcelFileDescriptor?{
+        val e=entry(ref)?:return null
+        val size=e.observed.get()?.bytes?:return null
+        if(e.asset.kind!=Kind.OTHER || size !in 1..limit || closed.get() || invalid.get() || transfer.get()!=null)return null
+        active()
+        return link.localVideo(e.meta.relativePath,limit)
+    }
     @Synchronized fun videoChunk(ref:Ref,position:Long,count:Int):ByteArray {
         val e=entry(ref)?:throw IOException("Unknown file")
         val size=e.observed.get()?.bytes?:throw IOException("Unknown size")

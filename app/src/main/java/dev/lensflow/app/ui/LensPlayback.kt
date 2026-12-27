@@ -61,8 +61,8 @@ import androidx.lifecycle.LifecycleOwner
 
 /** Only an explicitly requested, controller-validated content URI is accepted. No network URL,
  * fallback to original, auto-next, thumbnail decoding or background playback. */
-@Composable internal fun PlaybackDialog(item:LensPlayback,dismiss:()->Unit){
-    if(item.stream!=null){WirelessPlayer(item,dismiss);return}
+@Composable internal fun PlaybackDialog(item:LensPlayback,retry:()->Unit={},dismiss:()->Unit){
+    if(item.stream!=null){WirelessPlayer(item,retry,dismiss);return}
     val uri=remember(item.uri){ runCatching{ Uri.parse(item.uri) }.getOrNull()?.takeIf {
         it.scheme=="content" && !it.authority.isNullOrBlank() && it.userInfo==null
     }}
@@ -113,7 +113,9 @@ import androidx.lifecycle.LifecycleOwner
     }
 }
 
-@Composable private fun WirelessPlayer(item:LensPlayback,dismiss:()->Unit) {
+@Composable private fun WirelessPlayer(item:LensPlayback,retry:()->Unit,dismiss:()->Unit) {
+    val source=item.stream as? dev.lensflow.app.AceVideoSource
+    val cached=source?.localFd!=null
     val player=remember(item){android.media.MediaPlayer()}
     var ratio by remember(item){mutableFloatStateOf(16f/9f)}
     var running by remember(item){mutableStateOf(false)}
@@ -138,7 +140,11 @@ import androidx.lifecycle.LifecycleOwner
                 TextButton(onClick=dismiss){Text("关闭",color=Color.White)}
             }
             Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
-                if(failed)Text("无法分段播放，请保存到本地查看",color=Color.White)
+                if(failed)Column(horizontalAlignment=Alignment.CenterHorizontally){
+                    Text(if(cached)"手机无法解码此视频" else "相机视频暂时无法在线播放",color=Color.White)
+                    if(!cached && source?.canCache==true)Button(onClick=retry){Text("缓存后播放 · "+SizeText(source.size))}
+                    else if(!cached)Text("请保存原片后查看",color=Color.LightGray)
+                }
                 else {
                     AndroidView(factory={ctx->android.view.SurfaceView(ctx).apply{
                         holder.addCallback(object:android.view.SurfaceHolder.Callback{
@@ -148,7 +154,7 @@ import androidx.lifecycle.LifecycleOwner
                                     player.setDisplay(h)
                                     if(!started){
                                         started=true
-                                        player.setDataSource(requireNotNull(item.stream))
+                                        if(cached)player.setDataSource(requireNotNull(source?.localFd)) else player.setDataSource(requireNotNull(item.stream))
                                         player.prepareAsync()
                                     }
                                 }.onFailure{failed=true}

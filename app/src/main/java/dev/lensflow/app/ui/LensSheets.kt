@@ -451,7 +451,7 @@ private fun glassLabel(t:GlassChoice)=if(t==GlassChoice.SAVER)"降低透明度" 
                 Body("保存到");Spacer(Modifier.weight(1f))
                 Text(destinationSummary(m.settings.destination),color=I.fg,fontWeight=FontWeight.SemiBold,fontSize=15.sp)
             }
-            Body("保存期间，请保持光影流在前台。")
+            if(!m.aceWireless())Body("保存期间，请保持光影流在前台。")
             if(chosen.size>MAX_SAVE_FILES)Body("一次最多保存 $MAX_SAVE_FILES 个文件，请减少选择或分批。")
             if(chosen.any{!it.readable})Body("部分原件暂不可读，请核对授权或文件状态。")
             Act("保存 ${chosen.size} 个文件 · "+sizeSummary(chosen),{send(LensAction.Download(chosenIds));dismiss()},chosen.size in 1..MAX_SAVE_FILES&&chosen.all{it.readable}&&m.sourceReadable(),primary=true,modifier=Modifier.fillMaxWidth())
